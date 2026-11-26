@@ -8,6 +8,8 @@ from .helper import get_settings
 from .stores.llm import LLMProviderFactory , TemplateParser
 from .stores.vectorDB import VectorDBProviderFactory  
 
+from .utils.metrics import setup_metrics
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # startup
@@ -52,6 +54,7 @@ async def lifespan(app: FastAPI):
     app.vectordb_client.disconnect() 
 
 app = FastAPI(lifespan=lifespan)
+setup_metrics(app)
 
 app.include_router(base.base_router)
 app.include_router(data.data_router)

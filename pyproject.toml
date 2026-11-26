@@ -31,6 +31,9 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.1.8",
     "trafilatura>=2.0.0",
     "uvicorn>=0.52.4",
+    "prometheus-client>=0.26.0",
+    "starlette-exporter>=0.24.0",
+    "fastapi-health>=0.4.0",
 ]
 
 [project.scripts]

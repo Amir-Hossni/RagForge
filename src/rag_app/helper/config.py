@@ -15,9 +15,6 @@ class Settings(BaseSettings):
     
     #database config
     
-    # MONGODB_URI : str
-    # MONGODB_DATABASE : str
-    
     POSTGRES_USERNAME: str
     POSTGRES_PASSWORD: str
     POSTGRES_HOST: str

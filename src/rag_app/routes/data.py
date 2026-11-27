@@ -2,7 +2,7 @@ from fastapi import  APIRouter , Depends, UploadFile , status , Request
 from fastapi.responses import JSONResponse
 from fastapi.concurrency import run_in_threadpool
 import aiofiles
-from bson import ObjectId
+
 import logging
 from pathlib import Path
 
@@ -11,7 +11,7 @@ from ..helper import get_settings , Settings
 from ..controllers import DataController, ProcessController
 from ..controllers.ProcessController import URLValidationError
 from .schemes.data import ProcessRequest, URLRequest
-from ..models import ResponseSignal, ProjectModel, ChunkModel, DataChunk , AssetModel , Asset ,AssetTypeEnum  
+from ..models import ResponseSignal,  DataChunk , Asset ,AssetTypeEnum  ,Project
 
 
 logger = logging.getLogger('uvicorn_error')
@@ -40,14 +40,7 @@ async def upload_data(request: Request, project_id: int, file: UploadFile,
                 }
             )
     
-    # Validate project_id is a positive integer
-    if project_id <= 0:
-        return JSONResponse(
-            status_code= status.HTTP_400_BAD_REQUEST,
-            content={"signal": ResponseSignal.PROJECT_ID_INVALID.value}
-        )
-    
-    project_model = await ProjectModel.create_instance(db_client=request.app.db_client)
+    project_model = await Project.create_instance(db_client=request.app.db_client)
     
     project = await project_model.get_project_or_create(project_id=project_id)
     
@@ -75,7 +68,7 @@ async def upload_data(request: Request, project_id: int, file: UploadFile,
         )       
     
     # store assest record in database       
-    asset_model = await AssetModel.create_instance(db_client=request.app.db_client)
+    asset_model = await Asset.create_instance(db_client=request.app.db_client)
   
     asset_resource = Asset(
         asset_project_id= project.project_id,
@@ -112,11 +105,11 @@ async def upload_url(request: Request, project_id: int, url_request: URLRequest)
             }
         )
     
-    project_model = await ProjectModel.create_instance(db_client=request.app.db_client)
+    project_model = await Project.create_instance(db_client=request.app.db_client)
     
     project = await project_model.get_project_or_create(project_id=project_id)
     
-    asset_model = await AssetModel.create_instance(db_client=request.app.db_client)
+    asset_model = await Project.create_instance(db_client=request.app.db_client)
     
     # (asset_name, asset_project_id) is a unique index
     asset_record = await asset_model.get_asset_record(asset_project_id=project.project_id, asset_name=url)
@@ -155,20 +148,28 @@ async def process_endpoint(request: Request, project_id: int, process_request: P
     overlap_size= process_request.overlap_size
     do_reset= process_request.do_reset
     
-    project_model = await ProjectModel.create_instance(db_client=request.app.db_client)    
+    project_model = await Project.create_instance(db_client=request.app.db_client)    
             
     project = await project_model.get_project_or_create(project_id=project_id) 
     
-    asset_model = await AssetModel.create_instance(db_client=request.app.db_client)
+    asset_model = await Project.create_instance(db_client=request.app.db_client)
     
     project_file_ids = {}
     if process_request.file_id:
         asset_record = await asset_model.get_asset_record(asset_project_id=project.project_id, asset_name=process_request.file_id)
         
         # /upload and /upload-url return the asset id, so accept it as well as the asset name
-        if asset_record is None and ObjectId.is_valid(process_request.file_id):
-            asset_record = await asset_model.get_asset_by_id(asset_project_id=project.project_id, asset_id=process_request.file_id)
-        
+        if asset_record is None:
+            try:
+                asset_id = int(process_request.file_id)
+            except ValueError:
+                asset_id = None
+
+            if asset_id is not None:
+                asset_record = await asset_model.get_asset_by_id(
+                    asset_project_id=project.project_id,
+                    asset_id=asset_id
+                )
         if asset_record is None:
              return JSONResponse(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -213,7 +214,7 @@ async def process_endpoint(request: Request, project_id: int, process_request: P
     num_records = 0
     num_files = 0
     
-    chunk_model = await ChunkModel.create_instance(db_client=request.app.db_client) 
+    chunk_model = await DataChunk.create_instance(db_client=request.app.db_client) 
     if do_reset == 1:
         _  = await chunk_model.delete_chunks_by_project_id(project_id=project.project_id)  
     

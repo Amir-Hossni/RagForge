@@ -2,10 +2,12 @@
 
 set -e
 
-echo "Running DataBase migration"
+echo "Running Database migrations..."
+
+cd /app
+
+alembic upgrade head
+
+echo "Database migrations completed successfully."
 
 exec "$@"
-
-cd /app/models/db_schemes/ragapp/
-alembic upgrade head 
-cd /app

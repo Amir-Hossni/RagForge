@@ -267,8 +267,75 @@ cp .env.example .env
 
 #### 2. Start the services
 
+
 ```bash
-docker compose -f docker.compose.yaml up -d pgvector
+docker compose up --build -d
+sudo docker compose build --no-cache fastapi
+```
+
+```bash
+
+```
+
+
+```bash
+docker compose  up -d fastapi nginx pgvector qdrant
+```
+
+
+```bash
+#if u had  an issu start databasefirst
+docker compose up -d  pgvector pgvector-exporter
+
+sleep 30 
+#start app sercixe 
+docker compose up -d fastapi nginx prometheus grafana node-exporter -d
+
+```
+
+if u want delet 
+```bash
+docker compose down -v --remove-orphans 
+```
+### Docker volumes
+
+
+1. list all vollumes
+```bash
+docker compose down -v --remove-orphans 
+```
+
+2. inspect a vollume
+```bash
+
+```
+3. remove a vollume
+```bash
+
+```
+4. pprun unused vollume
+```bash
+
+```
+5. backup vollume for migration
+```bash
+
+```
+
+6. restore volume from backup
+```bash
+
+```
+
+7. remove all vollumes
+```bash
+
+```
+alembic upgrade head
+## monitoring
+### FastApi Metrics
+```bash
+
 ```
 
 > **Note:** `docker compose -f docker.compose.yaml up -d pgvector` starts only the PostgreSQL service, while `docker compose -f docker.compose.yaml up -d` starts all services.

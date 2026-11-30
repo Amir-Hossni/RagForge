@@ -1,4 +1,5 @@
 import cohere 
+from typing import List, Union
 
 from ..LLMinterface import LLMinterface
 from ..LLMEnums import CohereEnums , DocumentTypeEnums
@@ -56,14 +57,16 @@ class CoHereProvider(LLMinterface):
         
         return text
      
-    async def _embed_text(self, texts: list[str], document_type: str=None) -> list[list[float]]:
+    async def _embed_text(self, texts: Union[str, List[str]], document_type: str=None) -> list[list[float]]:
+        if isinstance(texts, str):
+            texts = [texts]
         
         input_type = CohereEnums.QUERY.value if document_type == DocumentTypeEnums.QUERY.value else CohereEnums.DOCUMENT.value
         
         try:
             response = await self.client.embed(
                 model = self.embedding_model_id,
-                texts = texts,
+                texts = [self._process_text(t) for t in texts],
                 input_type = input_type,
                 embedding_types = ["float"],
             )
@@ -73,7 +76,7 @@ class CoHereProvider(LLMinterface):
         if not response or not response.embeddings or not response.embeddings.float_:
             raise EmbeddingError("Cohere returned no embeddings")
 
-        return list(response.embeddings.float_)
+        return [list(v) for v in response.embeddings.float_]
     
     async def aclose(self):
         # the Cohere async client has no public close(), its httpx client is nested inside

@@ -1,5 +1,6 @@
 from google import genai
 from google.genai import types
+from typing import List, Union
 
 from ..LLMinterface import LLMinterface
 from ..LLMEnums import GoogleEnums, DocumentTypeEnums
@@ -78,14 +79,15 @@ class GoogleProvider(LLMinterface):
         
         return response.text
      
-    async def _embed_text(self, texts: list[str], document_type: str=None) -> list[list[float]]:
-        
+    async def _embed_text(self, texts: Union[str, List[str]], document_type: str=None) -> list[list[float]]:
+        if isinstance(texts, str):
+            texts = [texts]
         task_type = GoogleEnums.QUERY.value if document_type == DocumentTypeEnums.QUERY.value else GoogleEnums.DOCUMENT.value
         
         try:
             response = await self.client.aio.models.embed_content(
                 model = self.embedding_model_id,
-                contents = texts,
+                contents = [self._process_text(t) for t in texts],
                 config = types.EmbedContentConfig(task_type=task_type)
             )
         except Exception as e:

@@ -1,4 +1,5 @@
 from ollama import AsyncClient
+from typing import List, Union
 
 from ..LLMinterface import LLMinterface
 from ..LLMEnums import OllamaEnums
@@ -61,13 +62,15 @@ class OllamaProvider(LLMinterface):
         
         return response.message.content
      
-    async def _embed_text(self, texts: list[str], document_type: str=None) -> list[list[float]]:
+    async def _embed_text(self, texts: Union[str, List[str]], document_type: str=None) -> list[list[float]]:
         
+        if isinstance(texts, str):
+            texts = [texts]
         # Ollama embeddings are symmetric, document_type is accepted for interface parity
         try:
             response = await self.client.embed(
                 model = self.embedding_model_id,
-                input = texts
+                input = [self._process_text(t) for t in texts]
             )
         except Exception as e:
             raise EmbeddingError(

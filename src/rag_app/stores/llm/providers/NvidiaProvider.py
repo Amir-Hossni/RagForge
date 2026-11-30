@@ -1,4 +1,5 @@
 from openai import AsyncOpenAI
+from typing import List, Union
 
 from ..LLMinterface import LLMinterface
 from ..LLMEnums import NvidiaEnums, DocumentTypeEnums
@@ -59,15 +60,17 @@ class NvidiaProvider(LLMinterface):
         
         return response.choices[0].message.content
      
-    async def _embed_text(self, texts: list[str], document_type: str=None) -> list[list[float]]:
+    async def _embed_text(self, texts: Union[str, List[str]], document_type: str=None) -> list[list[float]]:
         
         # NVIDIA embedding models are asymmetric: passages and queries are embedded differently
         input_type = NvidiaEnums.QUERY.value if document_type == DocumentTypeEnums.QUERY.value else NvidiaEnums.DOCUMENT.value
+        if isinstance(texts, str):
+            texts = [texts]
         
         try:
             response = await self.client.embeddings.create(
                 model = self.embedding_model_id,
-                input = texts,
+                input = [self._process_text(t) for t in texts],
                 extra_body = {"input_type": input_type, "truncate": "END"}
             )
         except Exception as e:

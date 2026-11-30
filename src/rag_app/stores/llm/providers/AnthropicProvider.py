@@ -1,4 +1,5 @@
 from anthropic import AsyncAnthropic
+from typing import Union, List
 
 from ..LLMinterface import LLMinterface
 from ..LLMEnums import AnthropicEnums
@@ -79,9 +80,9 @@ class AnthropicProvider(LLMinterface):
             "content": prompt
         }
     
-    async def embed_text(self, texts: list[str], document_type: str=None) -> list[list[float]]:
+    async def embed_text(self, texts: Union[str, List[str]], document_type: str=None) -> list[list[float]]:
         # overrides the shared embed_text so the error is clear even before an embedding model is set
         raise EmbeddingError("Anthropic has no embeddings API, choose another EMBEDDING_BACKEND")
 
-    async def _embed_text(self, texts: list[str], document_type: str=None) -> list[list[float]]:
+    async def _embed_text(self, texts: Union[str, List[str]], document_type: str=None) -> list[list[float]]:
         raise EmbeddingError("Anthropic has no embeddings API, choose another EMBEDDING_BACKEND")

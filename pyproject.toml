@@ -33,6 +33,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.1.8",
     "uvicorn>=0.52.4",
     "psycopg[binary]>=3.3.9",
+    "pgvector>=0.5.1",
 ]
 
 [project.scripts]

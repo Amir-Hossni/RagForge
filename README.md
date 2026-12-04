@@ -249,9 +249,11 @@ alembic upgrade head
 uv run fastapi dev src/rag_app/main.py
 # or
 uv run uvicorn rag_app.main:app --reload --host 0.0.0.0 --port 5000
-```
 
-The API will be available at `http://localhost:5000`.
+```
+uv run uvicorn rag_app.main:app --reload --host 0.0.0.0 --port 5000 --log-level debug --access-log
+
+The API will be available at `http://localhost:8000`.
 
 ---
 

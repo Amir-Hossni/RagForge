@@ -6,3 +6,8 @@ from .enums import ContentTypeEnum
 
 
 from .db_schemes import Project, DataChunk , Asset, RetrievedDocument
+
+from .AssetModel import AssetModel
+from .BaseDataModel import BaseDataModel
+from .ChunkModel import ChunkModel
+from .ProjectModel import ProjectModel

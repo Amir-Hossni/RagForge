@@ -74,12 +74,12 @@ class Settings(BaseSettings):
     GENERATION_DEFAULT_TEMPERATURE : Optional[float] = None
     
     ### VECTOR DB PROVIDERS ###  
-    VECTOR_DB_BACKEND_LITERA : Optional[List[str]] = None
+    VECTOR_DB_BACKEND_LITERAL : Optional[List[str]] = None
 
     VECTOR_DB_BACKEND : Optional[str] = None
     VECTOR_DB_PATH : Optional[str] = None
     VECTOR_DB_DISTANCE_METRIC : Optional[str] = None 
-    VECTOR_DB_PGVEC_INDEX_THRESHOLD = Optional[int] = None 
+    VECTOR_DB_PGVEC_INDEX_THRESHOLD : Optional[int] = None 
     # when set, the client talks to a Qdrant server instead of the embedded local storage
     # the embedded mode allows only one process to open the storage folder at a time
     VECTOR_DB_URL : Optional[str] = None

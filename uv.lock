@@ -1652,6 +1652,7 @@ dependencies = [
     { name = "qdrant-client" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "starlette-exporter" },
+    { name = "tqdm" },
     { name = "trafilatura" },
     { name = "uvicorn" },
 ]
@@ -1682,6 +1683,7 @@ requires-dist = [
     { name = "qdrant-client", specifier = ">=1.19.1" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.1.8" },
     { name = "starlette-exporter", specifier = ">=0.24.0" },
+    { name = "tqdm", specifier = ">=4.70.1" },
     { name = "trafilatura", specifier = ">=2.0.0" },
     { name = "uvicorn", specifier = ">=0.52.4" },
 ]

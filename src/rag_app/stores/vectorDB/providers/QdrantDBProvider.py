@@ -3,7 +3,7 @@ import logging
 import uuid
 from typing import List 
 
-from src.rag_app.models import RetrievedDocument
+from rag_app.models import RetrievedDocument
 from ..VectorDBInterFace import VectorDBInterFace
 from ..VectorDBEnums import  QdrantDistanceMetricEnums
 
@@ -92,6 +92,7 @@ class QdrantDBProvider(VectorDBInterFace):
             return False
 
         self.client.delete_collection(collection_name=collection_name)  
+        self.logger.info(f"Deleting collection: {collection_name}")
         return True
         
             

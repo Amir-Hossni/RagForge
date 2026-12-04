@@ -8,10 +8,10 @@ from pathlib import Path
 
 
 from ..helper import get_settings , Settings
-from ..controllers import DataController, ProcessController
+from ..controllers import DataController, ProcessController, NLPController
 from ..controllers.ProcessController import URLValidationError
 from .schemes.data import ProcessRequest, URLRequest
-from ..models import ResponseSignal,  DataChunk , Asset ,AssetTypeEnum  ,Project
+from ..models import ResponseSignal, DataChunk, Asset, AssetTypeEnum, Project, ProjectModel, AssetModel, ChunkModel
 
 
 logger = logging.getLogger('uvicorn_error')
@@ -40,7 +40,7 @@ async def upload_data(request: Request, project_id: int, file: UploadFile,
                 }
             )
     
-    project_model = await Project.create_instance(db_client=request.app.db_client)
+    project_model = await ProjectModel.create_instance(db_client=request.app.db_client)
     
     project = await project_model.get_project_or_create(project_id=project_id)
     
@@ -68,7 +68,7 @@ async def upload_data(request: Request, project_id: int, file: UploadFile,
         )       
     
     # store assest record in database       
-    asset_model = await Asset.create_instance(db_client=request.app.db_client)
+    asset_model = await AssetModel.create_instance(db_client=request.app.db_client)
   
     asset_resource = Asset(
         asset_project_id= project.project_id,
@@ -105,11 +105,11 @@ async def upload_url(request: Request, project_id: int, url_request: URLRequest)
             }
         )
     
-    project_model = await Project.create_instance(db_client=request.app.db_client)
+    project_model = await ProjectModel.create_instance(db_client=request.app.db_client)
     
     project = await project_model.get_project_or_create(project_id=project_id)
     
-    asset_model = await Project.create_instance(db_client=request.app.db_client)
+    asset_model = await AssetModel.create_instance(db_client=request.app.db_client)
     
     # (asset_name, asset_project_id) is a unique index
     asset_record = await asset_model.get_asset_record(asset_project_id=project.project_id, asset_name=url)
@@ -125,7 +125,8 @@ async def upload_url(request: Request, project_id: int, url_request: URLRequest)
     asset_resource = Asset(
         asset_project_id= project.project_id,
         asset_type= AssetTypeEnum.URL.value,
-        asset_name= url
+        asset_name= url,
+        asset_size= 0
     )
     
     asset_record = await asset_model.create_asset(asset=asset_resource)
@@ -148,11 +149,18 @@ async def process_endpoint(request: Request, project_id: int, process_request: P
     overlap_size= process_request.overlap_size
     do_reset= process_request.do_reset
     
-    project_model = await Project.create_instance(db_client=request.app.db_client)    
+    project_model = await ProjectModel.create_instance(db_client=request.app.db_client)    
             
     project = await project_model.get_project_or_create(project_id=project_id) 
     
-    asset_model = await Project.create_instance(db_client=request.app.db_client)
+    asset_model = await AssetModel.create_instance(db_client=request.app.db_client)
+    
+    nlp_controller = NLPController(
+        vectordb_client=request.app.vectordb_client,
+        generation_client=request.app.generation_client,
+        embedding_client=request.app.embedding_client,
+        templateparser=request.app.templateparser
+    )
     
     project_file_ids = {}
     if process_request.file_id:
@@ -207,15 +215,18 @@ async def process_endpoint(request: Request, project_id: int, process_request: P
         )
     
     
-    
     process_controller = ProcessController(project_id=project_id)  
-    
     
     num_records = 0
     num_files = 0
     
-    chunk_model = await DataChunk.create_instance(db_client=request.app.db_client) 
+    chunk_model = await ChunkModel.create_instance(db_client=request.app.db_client) 
+    
     if do_reset == 1:
+        # delete vectors collection
+        collection_name = nlp_controller.create_collection_name(project_id=project.project_id)
+        _ = await request.app.vectordb_client.delete_collection(collection_name=collection_name)
+        # delete chunks
         _  = await chunk_model.delete_chunks_by_project_id(project_id=project.project_id)  
     
     for asset_id, (file_id, asset_type) in project_file_ids.items():

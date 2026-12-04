@@ -5,7 +5,7 @@ from sqlalchemy.sql import  quoted_name
 import json
 import math
 
-from src.rag_app.models import RetrievedDocument
+from rag_app.models import RetrievedDocument
 from ..VectorDBInterFace import VectorDBInterFace
 from ..VectorDBEnums import  PgVectorTableSchemeEnums, PgVectorIndexTypeEnums, PgVectorDistanceMetricEnums, PgVectorStorageType
 
@@ -25,11 +25,22 @@ class PGVectorProvider(VectorDBInterFace):
 
         # Distance method validation
         valid_distance_methods = {item.value for item in PgVectorDistanceMetricEnums}
+        distance_aliases = {
+            "cosine": PgVectorDistanceMetricEnums.COSINE.value,
+            "l2": PgVectorDistanceMetricEnums.L2.value,
+            "ip": PgVectorDistanceMetricEnums.INNER_PRODUCT.value,
+            "inner_product": PgVectorDistanceMetricEnums.INNER_PRODUCT.value,
+            "l1": PgVectorDistanceMetricEnums.L1.value,
+            "dot": PgVectorDistanceMetricEnums.L1.value,
+        }
 
         if distance_method is None:
             distance_method = PgVectorDistanceMetricEnums.COSINE.value
+        else:
+            normalized_distance = str(distance_method).strip().lower()
+            distance_method = distance_aliases.get(normalized_distance, distance_method)
 
-        elif distance_method not in valid_distance_methods:
+        if distance_method not in valid_distance_methods:
             raise ValueError(f"Unsupported distance method: {distance_method}")
 
         # Storage type validation
@@ -66,15 +77,24 @@ class PGVectorProvider(VectorDBInterFace):
         pass
 
 
-    async def _validate_collection_name(self, collection_name: str) -> None:
+    def _normalize_collection_name(self, collection_name: str) -> str:
+        if not collection_name or not str(collection_name).strip():
+            raise ValueError("Collection name cannot be empty")
+        collection_name = str(collection_name).strip()
+        if collection_name.startswith(self.pgvector_table_prefix):
+            return collection_name
+        return f"{self.pgvector_table_prefix}_{collection_name}"
+
+    def _validate_collection_name(self, collection_name: str) -> None:
         if not collection_name.startswith(self.pgvector_table_prefix):
             raise ValueError(
                 f"Collection name must start with '{self.pgvector_table_prefix}'"
             )    
                         
     async def _ensure_collection_exists(self, collection_name: str) -> bool:
+        collection_name = self._normalize_collection_name(collection_name)
         self._validate_collection_name(collection_name)
-        exists = await self.is_collection_existed(collection_name)
+        exists = await self.is_collection_exists(collection_name)
         if not exists:
             raise ValueError(f"Collection does not exist: {collection_name}")
         return True       
@@ -125,7 +145,8 @@ class PGVectorProvider(VectorDBInterFace):
         return opclass, operator    
             
                   
-    async def is_collection_existed(self, collection_name: str) -> bool:
+    async def is_collection_exists(self, collection_name: str) -> bool:
+        collection_name = self._normalize_collection_name(collection_name)
         self._validate_collection_name(collection_name)
         
         query = sql_text("""
@@ -159,6 +180,7 @@ class PGVectorProvider(VectorDBInterFace):
     
     
     async def get_collection_info(self, collection_name: str) -> dict | None:
+        collection_name = self._normalize_collection_name(collection_name)
         self._validate_collection_name(collection_name)
         
         
@@ -197,6 +219,7 @@ class PGVectorProvider(VectorDBInterFace):
                 
                 
     async def delete_collection(self, collection_name: str) -> bool:
+        collection_name = self._normalize_collection_name(collection_name)
         self._validate_collection_name(collection_name)
 
         async with self.db_client() as session:
@@ -213,6 +236,7 @@ class PGVectorProvider(VectorDBInterFace):
     
 
     async def create_collection(self, collection_name: str, embedding_size: int, do_reset: bool = False):
+        collection_name = self._normalize_collection_name(collection_name)
         self._validate_collection_name(collection_name)
         
         storage_type = self.storage_type  
@@ -231,7 +255,7 @@ class PGVectorProvider(VectorDBInterFace):
         if do_reset:
             await self.delete_collection(collection_name=collection_name)
         
-        collection_exists = await self.is_collection_existed(collection_name=collection_name)
+        collection_exists = await self.is_collection_exists(collection_name=collection_name)
         if collection_exists:
             return False
 
@@ -261,6 +285,7 @@ class PGVectorProvider(VectorDBInterFace):
     
     async def is_index_existed(self, collection_name: str) -> bool:
         
+        collection_name = self._normalize_collection_name(collection_name)
         self._validate_collection_name(collection_name)
         index_name = self.default_index_name(collection_name)
         check_sql = sql_text("""
@@ -286,6 +311,7 @@ class PGVectorProvider(VectorDBInterFace):
             
     async def create_vector_index(self, collection_name: str, index_type: str = PgVectorIndexTypeEnums.HNSW.value) -> bool:
 
+        collection_name = self._normalize_collection_name(collection_name)
         self._validate_collection_name(collection_name)
 
         valid_index_types = {item.value for item in PgVectorIndexTypeEnums}
@@ -365,6 +391,7 @@ class PGVectorProvider(VectorDBInterFace):
     async def reset_vector_index(self,collection_name: str,  
                                 index_type: str = PgVectorIndexTypeEnums.HNSW.value) -> bool:
 
+        collection_name = self._normalize_collection_name(collection_name)
         self._validate_collection_name(collection_name)
         await self._ensure_collection_exists(collection_name)
         index_name = self.default_index_name(collection_name)
@@ -384,9 +411,10 @@ class PGVectorProvider(VectorDBInterFace):
     
     async def insert_one(self, collection_name: str, text: str, vector: list, metadata: dict = None, record_id: int = None) -> bool:
 
+        collection_name = self._normalize_collection_name(collection_name)
         self._validate_collection_name(collection_name)
 
-        if not await self.is_collection_existed(collection_name=collection_name):
+        if not await self.is_collection_exists(collection_name=collection_name):
             self.logger.error(f"Can not insert new record to non-existed collection: {collection_name}")
             return False
 
@@ -431,6 +459,7 @@ class PGVectorProvider(VectorDBInterFace):
                         batch_size: int = 50
                         ) -> bool:
 
+        collection_name = self._normalize_collection_name(collection_name)
         self._validate_collection_name(collection_name)
         await self._ensure_collection_exists(collection_name)
 
@@ -501,7 +530,7 @@ class PGVectorProvider(VectorDBInterFace):
 
                     await session.execute(batch_insert_sql, values)
 
-        await self.create_vector_index(collection_name)
+        await self.create_vector_index(collection_name=collection_name)
 
         return True
     
@@ -509,6 +538,7 @@ class PGVectorProvider(VectorDBInterFace):
     
     async def search_by_vector(self, collection_name: str, vector: list[float], limit: int) -> list[RetrievedDocument]:
 
+        collection_name = self._normalize_collection_name(collection_name)
         self._validate_collection_name(collection_name)
         await self._ensure_collection_exists(collection_name)
 

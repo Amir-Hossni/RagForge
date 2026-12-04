@@ -23,7 +23,7 @@ data_router = APIRouter(
 )
 
 
-@data_router.post("/upload/{project_id}")
+@data_router.post("/upload-data/{project_id}")
 async def upload_data(request: Request, project_id: int, file: UploadFile,
                       app_settings: Settings = Depends(get_settings)
                     ):

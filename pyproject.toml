@@ -35,6 +35,7 @@ dependencies = [
     "psycopg[binary]>=3.3.9",
     "pgvector>=0.5.1",
     "tqdm>=4.70.1",
+    "tiktoken>=0.14.0",
 ]
 
 [project.scripts]

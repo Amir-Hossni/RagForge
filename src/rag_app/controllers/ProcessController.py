@@ -11,14 +11,14 @@ import pymupdf
 import trafilatura
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from dataclasses import dataclass
+from langchain_core.documents import Document
 from ..models import ProcessingEnum, ContentTypeEnum
 
 
-@dataclass
-class Document:
-    page_content: str
-    metadata: dict
+# @dataclass
+# class Document:
+#     page_content: str
+#     metadata: dict
 
 class URLValidationError(ValueError):
     pass
@@ -33,7 +33,10 @@ class ProcessController(BaseController):
         self.project_id = project_id
         self.project_path = ProjectController().get_project_path(project_id=project_id)
         self.size_scale = 1048576 # convert MB to byte
-        self.user_agent = "Mozilla/5.0 (compatible; rag-app/0.1)"
+        self.user_agent = self.user_agent = (
+            "RagForge/0.1 "
+            "(https://github.com/Amir-Hossni/RagForge)"
+        )
 
 
     def get_file_extension(self, file_id: str):
@@ -243,65 +246,88 @@ class ProcessController(BaseController):
         raise URLValidationError(f"Unsupported content type: {content_type}")
     
     
-    def process_file_content(self, file_content: list, file_id: str,
-                            chunk_size: int=100, overlap_size: int=20):
-        
-        text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=chunk_size,
-            chunk_overlap = overlap_size,
-            length_function = len
-        )
-        
+    def process_file_content(self, file_content: list, file_id: str, chunk_size: int = 512, overlap_size: int = 75):
+
+        if not file_content:
+            return []
+
+        # Extract text and metadata
         file_content_text = [
             rec.page_content
             for rec in file_content
         ]
-        
+
         file_content_metadata = [
             rec.metadata
             for rec in file_content
         ]
-        
-        # chunks = text_splitter.create_documents(
-        #     file_content_text,
-        #     metadatas=file_content_metadata
-        #     )
-        
-        chunks = self.process_simpler_splitter(
-            texts=file_content_text,
-            metadatas=file_content_metadata,
+
+        # Merge pages while preserving their original positions
+        full_text = ""
+        page_ranges = []
+
+        for text, metadata in zip(file_content_text, file_content_metadata):
+
+            if not text.strip():
+                continue
+
+            separator = "\n\n" if full_text else ""
+            full_text += separator
+
+            start_index = len(full_text)
+            full_text += text
+            end_index = len(full_text)
+
+            page_ranges.append({
+                "start_index": start_index,
+                "end_index": end_index,
+                "page": metadata.get("page")
+            })
+
+        if not full_text.strip():
+            return []
+
+        # Token-based Recursive Character Splitting
+        text_splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
+            encoding_name="cl100k_base",
             chunk_size=chunk_size,
-  
+            chunk_overlap=overlap_size,
+            separators=["\n\n", "\n", " ", ""],
+            add_start_index=True
         )
-        
+
+        chunks = text_splitter.create_documents(
+            texts=[full_text],
+            metadatas=[file_content_metadata[0].copy()]
+        )
+
+        # Restore page metadata for each chunk
+        for chunk in chunks:
+
+            chunk_start = chunk.metadata["start_index"]
+            chunk_end = chunk_start + len(chunk.page_content)
+
+            chunk_pages = [
+                item["page"]
+                for item in page_ranges
+                if (
+                    item["page"] is not None
+                    and item["start_index"] < chunk_end
+                    and item["end_index"] > chunk_start
+                )
+            ]
+
+            if chunk_pages:
+                chunk.metadata.update({
+                    "page": chunk_pages[0],
+                    "start_page": chunk_pages[0],
+                    "end_page": chunk_pages[-1],
+                    "pages": chunk_pages
+                })
+
+            chunk.metadata.pop("start_index", None)
+
         return chunks
     
     
     
-    def process_simpler_splitter(self, texts: List[str], metadatas: List[dict], chunk_size: int, splitter_tag: str="\n"):
-        
-        full_text = " ".join(texts)
-
-        # split by splitter_tag
-        lines = [ doc.strip() for doc in full_text.split(splitter_tag) if len(doc.strip()) > 1 ]
-
-        chunks = []
-        current_chunk = ""
-
-        for line in lines:
-            current_chunk += line + splitter_tag
-            if len(current_chunk) >= chunk_size:
-                chunks.append(Document(
-                    page_content=current_chunk.strip(),
-                    metadata={}
-                ))
-
-                current_chunk = ""
-
-        if len(current_chunk) >= 0:
-            chunks.append(Document(
-                page_content=current_chunk.strip(),
-                metadata={}
-            ))
-
-        return chunks

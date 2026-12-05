@@ -1,223 +1,179 @@
-# Running NotebookLLM-minus in Docker
+# RagForge — Docker Deployment Guide
 
-The application, its datastores, and the observability stack around them. Everything here is
-driven from `docker-compose.yml`; run every command from **this directory**.
+This guide documents the containerized deployment and observability stack for **RagForge**. For application architecture, API endpoints, and local non-Docker development, see the [root `README.md`](../README.md).
 
-- [Quick start](#quick-start)
-- [What is in here](#what-is-in-here)
-- [The image](#the-image)
-- [Services and ports](#services-and-ports)
-- [Configuration](#configuration)
-- [Choosing a database backend](#choosing-a-database-backend)
-- [Message broker \& cache](#message-broker--cache)
-- [Observability](#observability)
-- [Things that will catch you out](#things-that-will-catch-you-out)
+All services are defined in [`Docker/docker-compose.yaml`](docker-compose.yaml). **Run every `docker compose` command from the `Docker/` directory.**
+
+---
+
+## Table of Contents
+
+- [Docker Deployment Overview](#docker-deployment-overview)
+- [Architecture and Services](#architecture-and-services)
+- [Prerequisites](#prerequisites)
+- [Docker Directory Structure](#docker-directory-structure)
+- [Environment Configuration](#environment-configuration)
+- [Docker Compose Configuration](#docker-compose-configuration)
+- [Starting the Environment](#starting-the-environment)
+- [Stopping the Environment](#stopping-the-environment)
+- [Rebuilding Services](#rebuilding-services)
+- [Viewing Logs](#viewing-logs)
+- [Accessing Running Containers](#accessing-running-containers)
+- [Database Operations](#database-operations)
+- [Nginx Configuration](#nginx-configuration)
+- [Monitoring with Prometheus and Grafana](#monitoring-with-prometheus-and-grafana)
+- [Exporters](#exporters)
+- [Volumes and Persistent Data](#volumes-and-persistent-data)
 - [Troubleshooting](#troubleshooting)
+- [Cleanup and Reset Operations](#cleanup-and-reset-operations)
 
-## Quick start
+---
+
+## Docker Deployment Overview
+
+The Docker stack runs the RagForge FastAPI application behind an Nginx reverse proxy alongside:
+- **PostgreSQL 18 with `pgvector`** for relational storage (`projects`, `assets`, `chunks`) and optional vector storage (`VECTOR_DB_BACKEND=PGVECTOR`).
+- **Qdrant** for dedicated vector similarity storage (`VECTOR_DB_BACKEND=QDRANT`).
+- **Prometheus**, **Grafana**, **PostgreSQL Exporter**, and **Node Exporter** for application, database, vector store, and host metrics.
+
+On startup, the `fastapi` container executes [`Docker/ragapp/entrypoint.sh`](ragapp/entrypoint.sh), which automatically runs `alembic upgrade head` before launching Uvicorn on port `8000`.
+
+---
+
+## Architecture and Services
+
+All containers attach to a shared bridge network named **`backend`** and use `restart: always`.
+
+| Service | Container Name | Image / Build | Host Port(s) | Dependencies | Purpose |
+|---|---|---|---|---|---|
+| `fastapi` | `fastapi` | Built from `..` via `Docker/ragapp/Dockerfile` | `8000:8000` | `pgvector` (`service_healthy`), `qdrant` (`service_started`) | RagForge FastAPI backend (4 Uvicorn workers) |
+| `nginx` | `nginx` | `nginx:stable-perl` | `80:80` | `fastapi` | Reverse proxy for `/` and `/metrics_SS5gon1_11` |
+| `pgvector` | `pgvector` | `pgvector/pgvector:0.8.7-pg18-trixie` | `5430:5432` | — | PostgreSQL 18 database with `pgvector` extension |
+| `qdrant` | `Qdrant` | `qdrant/qdrant:v1-unprivileged` | `6333:6333`, `6334:6334` | — | Qdrant HTTP API/dashboard (`6333`) & gRPC (`6334`) |
+| `prometheus` | `prometheus` | `prom/prometheus:v3-distroless` | `9090:9090` | — | Metrics scraper & TSDB |
+| `grafana` | `grafana` | `grafana/grafana:13.1` | `3000:3000` | `prometheus` | Metrics visualization UI |
+| `node-exporter` | `node-exporter` | `prom/node-exporter:v1-distroless` | `9100:9100` | — | Host OS CPU, memory, disk, and network metrics |
+| `postgres-exporter` | `Postgre-exporter` | `prometheuscommunity/postgres-exporter:v0` | `9187:9187` | `pgvector` | PostgreSQL metrics exporter for Prometheus |
+
+### Service Communication Flow
+
+- External HTTP traffic reaches **Nginx** on `http://localhost` (port `80`) or directly reaches **FastAPI** on `http://localhost:8000`.
+- Inside the `backend` network, services resolve each other by service name (`fastapi:8000`, `pgvector:5432`, `qdrant:6333`, `postgres-exporter:9187`, `node-exporter:9100`, `prometheus:9090`).
+- Host-side PostgreSQL clients connect on `localhost:5430` (mapped to container port `5432`).
+
+---
+
+## Prerequisites
+
+- **Docker Engine** and **Docker Compose v2** (`docker compose version`)
+- Repository root files required for the `fastapi` image build:
+  - `alembic.ini` must exist in the repository root (`cp alembic.ini.example alembic.ini` from the root directory before building, because `Docker/ragapp/Dockerfile` copies `alembic.ini` from context `..` and `alembic.ini` is gitignored).
+- Environment files created in `Docker/env/` from the provided templates.
+
+---
+
+## Docker Directory Structure
+
+```text
+Docker/
+├── .env.example                      # Unused legacy template (docker-compose.yaml uses Docker/env/)
+├── .gitignore                        # Ignores env/.env* (except templates) and alembic.ini
+├── README.md                         # This file
+├── docker-compose.yaml               # Full stack definition
+├── env/
+│   ├── .env.example.app              # Template for FastAPI app env
+│   ├── .env.example.grafana          # Template for Grafana env
+│   ├── .env.example.postgres         # Template for PostgreSQL env
+│   ├── .env.example.postgres-exporter# Template for Postgres Exporter env
+│   ├── .env.app                      # (gitignored) FastAPI environment variables
+│   ├── .env.grafana                  # (gitignored) Grafana credentials/settings
+│   ├── .env.postgres                 # (gitignored) PostgreSQL credentials
+│   └── .env.postgres-exporter        # (gitignored) Postgres Exporter DSN/credentials
+├── nginx/
+│   └── nginx.conf                    # Nginx virtual host & proxy config
+├── prometheus/
+│   └── prometheus.yaml               # Prometheus scrape configuration
+└── ragapp/
+    ├── Dockerfile                    # Python 3.14-slim + uv image build
+    └── entrypoint.sh                 # Runs `alembic upgrade head` then CMD
+```
+
+---
+
+## Environment Configuration
+
+`docker-compose.yaml` injects per-service environment files from `Docker/env/` via `env_file:`. Copy each `.env.example.*` template to its corresponding `.env.*` file before starting the stack:
 
 ```bash
 cd Docker
-
-cp -r env.example env                     # then fill in every file — see Configuration
-cp -r services.example services           # public clone only (the private repo tracks services/); set requirepass in redis.conf
-
-docker compose config                     # parses and resolves; fastest way to catch a typo
-docker compose up -d --build
+cp env/.env.example.app env/.env.app
+cp env/.env.example.postgres env/.env.postgres
+cp env/.env.example.grafana env/.env.grafana
+cp env/.env.example.postgres-exporter env/.env.postgres-exporter
 ```
 
-No `--env-file` flags and nothing to export, on this or any other compose command: each
-service reads its own file in `env/` through `env_file:`, and `.env` here (the nginx host port,
-nothing secret) is read by compose automatically. This needs Docker Compose ≥ 2.24
-(`docker compose version`), for the optional `env_file` entry on postgres-exporter.
+> **Note:** `env/.env*` files are ignored by `Docker/.gitignore`. Never commit real credentials or API keys.
 
-Then:
+### 1. `Docker/env/.env.app` (FastAPI Service)
 
-| | |
-| --- | --- |
-| the app | http://localhost:8081 — through nginx (`NGINX_PORT` in `.env`) |
-| host ports | `GRAFANA_PORT`, `PROMETHEUS_PORT`, `POSTGRES_EXPORTER_PORT` in `.env` move Grafana, Prometheus and the Postgres exporter off 3000, 9090 and 9187 when another stack holds them |
-| dashboards, traces, tasks, queues | the **Visualization** button in the app's top bar. It stays hidden until `env/.env.app` has `VISUALIZATION_ENABLED=true` (with the `VISUALIZATION_*` URLs and `CELERY_MANAGEMENT_PATH_PREFIX`) and `env/.env.grafana` has the sub-path and embedding lines; copy both blocks from `env.example/` into an older env |
-| Grafana | http://localhost:3000/grafana/ — `admin` / `admin` on first boot; also at `/grafana/` inside the app |
-| Prometheus | http://localhost:9090 — check `/targets` first |
-| Langfuse | http://localhost:3001 — profile `langfuse`, see [Observability](#observability) |
-| Reranker | http://localhost:8082 — llama.cpp `llama-server` with `bge-reranker-v2-m3` (Q8_0 GGUF, ~640 MB downloaded on first start, ~1 GB RAM) |
+Uses the same settings documented in the [root `README.md`](../README.md#environment-configuration), adjusted for container hostnames on the `backend` network:
 
-`docker compose down` stops it; `docker compose down -v` also destroys the databases.
-
-## What is in here
-
-```
-Docker/
-├── docker-compose.yml            the whole stack
-├── services/                     each service's checked-in config, one directory apiece
-│   ├── nginx/gateway.conf        reverse proxy: the app, the tools under /grafana/ /flower/ /rabbitmq/, Langfuse on :3001
-│   ├── prometheus/prometheus.yml scrape targets
-│   ├── grafana/                  provisioning + dashboards
-│   ├── rabbitmq/rabbitmq.conf    broker config: ports, vhost, memory/disk limits
-│   ├── redis/redis.conf          cache config: auth, persistence, eviction policy
-│   └── notebookllm-minus/        the application image
-│       ├── Dockerfile
-│       └── Dockerfile.dockerignore
-├── services.example/             scrubbed copy of services/ for the public repo
-├── .env                          compose's own settings: NGINX_PORT only, no secrets
-├── env/                          per-service environment, each read through env_file:
-│   ├── .env.app                  the application's own configuration
-│   ├── .env.grafana
-│   ├── .env.rabbitmq             first-boot broker credentials
-│   ├── .env.redis                cache password + connection details
-│   ├── .env.postgres             POSTGRES_USER/PASSWORD/DB: pgvector and postgres-exporter
-│   ├── .env.postgres-exporter    optional; a DATA_SOURCE_NAME here overrides the default
-│   └── .env.mongo                MONGO_INITDB_ROOT_*: mongo (profile mongo only)
-└── env.example/                  templates for env/ — placeholders, no real values
-```
-
-## The image
-
-Multi-stage, `python:3.12-slim` with the `uv` binary copied in from its own published image at
-a pinned tag. Debian rather than Alpine deliberately: Alpine is musl, so PyPI's manylinux
-wheels do not apply and `asyncpg`, `pydantic-core` and the tokenizers under langchain would all
-compile from source.
-
-**The build context is the repository root, not this directory** — the application lives in
-`src/` and the lockfile with it. Compose handles this (`context: ..`), but a manual build must
-too:
-
-```bash
-docker build -f services/notebookllm-minus/Dockerfile -t notebookllm-minus ..
-```
-
-### The ignore file is named `Dockerfile.dockerignore`, not `.dockerignore`
-
-Because the context is the repository root, a `.dockerignore` would have to live *there* to be
-found. BuildKit checks for `<dockerfile-name>.dockerignore` beside the Dockerfile first, which
-is why it sits here under that name.
-
-**This only works under BuildKit.** BuildKit is the default in modern Docker, but a build
-forced through the classic builder (`DOCKER_BUILDKIT=0`) will not find it and will ship the
-local `.venv/` — several hundred megabytes — into the build context. If the first line of build
-output reports a context in the hundreds of MB rather than single digits, this is why.
-
-## Services and ports
-
-| service | image | host port | notes |
-| --- | --- | --- | --- |
-| `nginx` | `nginx:1.27-alpine` | 8081 (`NGINX_PORT`) | reverse proxy; denies `/metrics` |
-| `fastapi` | built here | — (8000 inside the network) | the application; reached only through nginx |
-| `pgvector` | `pgvector/pgvector:0.8.6-pg18-trixie` | 5400 | documents *and* vectors |
-| `mongo` | `mongo:8.2` | 27017 | profile `mongo` only |
-| `qdrant` | `qdrant/qdrant:v1.12.4` | 6333 | profile `mongo` only |
-| `rabbitmq` | `rabbitmq:4.1-management-alpine` | 5672, 15672 | AMQP + management UI; not yet used by the app |
-| `redis` | `redis:7.4-alpine` | 6379 | cache/session store; not yet used by the app |
-| `prometheus` | `prom/prometheus:v3.1.0` | 9090 | |
-| `grafana` | `grafana/grafana:11.4.0` | 3000 | |
-| `postgres-exporter` | `prometheuscommunity/postgres-exporter:v0.16.0` | 9187 | |
-
-`node-exporter` runs on the host as a `systemd --user` unit, not as a container — see
-[Observability](#observability). `cadvisor` and an NVIDIA exporter are not part of this
-compose file; see the "host-level exporters" comment block in `docker-compose.yml` for why.
-
-Every image is pinned. `latest` on a database is a way to discover a breaking change during an
-outage.
-
-## Configuration
-
-Every file in `env/` is listed as `env_file:` on the service that reads it and injected as that
-container's environment. Compose loads them itself, so no command ever needs `--env-file`:
-
-```
-env/.env.app                the application           the one you will actually edit
-env/.env.postgres           pgvector, postgres-exporter   POSTGRES_USER  POSTGRES_PASSWORD  POSTGRES_DB
-env/.env.mongo              mongo                     MONGO_INITDB_ROOT_USERNAME  MONGO_INITDB_ROOT_PASSWORD
-env/.env.rabbitmq, .env.redis, .env.grafana, .env.postgres-exporter   their own service
-```
-
-`env/.env.postgres` uses the Postgres image's own names, which are also the names
-`env/.env.app` uses for the same server — the values must match there. postgres-exporter reads
-the same file and maps it onto its `DATA_SOURCE_*` variables at start-up, so the credentials
-exist in one place.
-
-**`.env`** (in this directory, not in `env/`) is the one file compose reads for `${...}`
-substitution, automatically. It holds only `NGINX_PORT`: a port mapping cannot come from
-`env_file:`, and it is no secret. Credentials are kept out of it on purpose — they stay in
-`env/`, which is what the public repository never receives.
-
-**What is committed where.** The real files in `env/` (and `services/`) are tracked in the
-**private** repository, on purpose, so the deploy machine can `git pull` a working
-configuration. They are **never** pushed to the public repository: what the public side carries
-is `env.example/` and `services.example/`, which hold placeholders (`REPLACE_ME__...`) and no
-real values. When you add a variable to a real file, add it to its template in the same
-change.
-
-The image ships **no** `src/.env`; configuration comes entirely from `env/.env.app`. Several
-settings have no defaults — `APPLICATION_NAME`, `APP_VERSION`, `ALLOWED_TYPES`,
-`MAX_FILE_CHUNK_SIZE`, `GENERATION_MODEL_ID`, `EMBEDDING_MODEL_ID`, `EMBEDDING_MODEL_SIZE` —
-so the app fails startup validation if they are missing, naming what it wanted.
-
-Values inside `env/.env.app` are **container-shaped, not host-shaped**:
-
-| host | container |
-| --- | --- |
-| `POSTGRES_HOST=localhost`, port `5400` | `POSTGRES_HOST=pgvector`, port `5432` |
-| `OLLAMA_HOST=localhost`, port `11434` | `OLLAMA_HOST=host.docker.internal`, port `11434` |
-
-Ollama runs on the host, not in this stack. `host.docker.internal` is not automatic on Linux,
-so the `fastapi` service maps it to the docker bridge gateway via `extra_hosts`.
-
-`env/` is tracked in this repo (it mirrors the deploy machine on purpose, including
-credentials); `env.example/` is the blanked public template new services are copied from.
-
-## Choosing a database backend
-
-The app supports two, picked by `DOCUMENT_DB_BACKEND` in `env/.env.app`:
-
-- **`postgres`** (default) — documents and vectors both in pgvector. One service. Nothing extra
-  to start.
-- **`mongo`** — documents in MongoDB, vectors in Qdrant. Two services, behind a compose profile
-  so they do not start when unused:
-
-  ```bash
-  docker compose --profile mongo up -d
+- **PostgreSQL connection (must match `env/.env.postgres`):**
+  ```env
+  POSTGRES_USERNAME="postgres"
+  POSTGRES_PASSWORD="<your-postgres-password>"
+  POSTGRES_HOST="pgvector"
+  POSTGRES_PORT=5432
+  POSTGRES_MAIN_DATABASE="<your-db-name>"
   ```
+- **Vector DB configuration:**
+  - For Qdrant server mode (recommended because the container runs 4 Uvicorn workers):
+    ```env
+    VECTOR_DB_BACKEND="QDRANT"
+    VECTOR_DB_URL="http://qdrant:6333"
+    VECTOR_DB_DISTANCE_METRIC="cosine"
+    ```
+  - For PostgreSQL pgvector mode:
+    ```env
+    VECTOR_DB_BACKEND="PGVECTOR"
+    VECTOR_DB_DISTANCE_METRIC="cosine"
+    VECTOR_DB_PGVEC_STORAGE_TYPE="vector"
+    VECTOR_DB_PGVEC_INDEX_THRESHOLD=1000
+    ```
+- **LLM & Embedding credentials:** Set `GENERATION_BACKEND`, `EMBEDDING_BACKEND`, model IDs, `EMBEDDING_MODEL_SIZE`, and provider API keys as needed.
+  - Note: `Docker/docker-compose.yaml` does not currently define `extra_hosts` for `host.docker.internal`; if connecting to a host-local Ollama server on Linux, add `extra_hosts` or expose Ollama appropriately.
 
-They keep separate data. Switching backends does not migrate anything.
+### 2. `Docker/env/.env.postgres` (`pgvector` Service)
 
-The Postgres schema is owned by Alembic and applied at startup under an advisory lock, so
-nothing needs running by hand.
+```env
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=<your-postgres-password>
+POSTGRES_DB=<your-db-name>
+```
 
-## Message broker & cache
+The `pgvector` healthcheck (`pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}`) relies on these variables.
 
-RabbitMQ and Redis start with the rest of the stack — they are **not behind a profile** —
-but nothing in `src/` publishes to the broker or reads from the cache yet. They exist so a
-task queue or a cache layer has somewhere to run when that code is written; today they are
-idle infrastructure, healthy and reachable, doing nothing.
+### 3. `Docker/env/.env.grafana` (`grafana` Service)
 
-Same two-layer split as the app's own config:
+Based on `Docker/env/.env.example.grafana`:
 
-- **`services/rabbitmq/rabbitmq.conf`** and **`services/redis/redis.conf`** — broker/server behaviour (ports,
-  memory limits, persistence, eviction policy), mounted read-only, restart to apply.
-- **`env/.env.rabbitmq`** and **`env/.env.redis`** — credentials and connection details,
-  injected as container environment.
+```env
+GF_SECURITY_ADMIN_USER=admin
+GF_SECURITY_ADMIN_PASSWORD=<your-grafana-password>
+GF_USEER_ALLOW_SIGN_UP=false
+```
 
-**Action required before the first `docker compose up`** — the templates in `env.example/`
-ship `REPLACE_ME__...` placeholders (each with the command that generates a value) that must
-become real values. In the private repo's `env/` they are already filled in:
+*(Note: `Docker/env/.env.example.grafana` contains `GF_USEER_ALLOW_SIGN_UP`; Grafana's standard setting name is `GF_USERS_ALLOW_SIGN_UP`.)*
 
-| variable | file | why it matters |
-| --- | --- | --- |
-| `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` | `env/.env.rabbitmq` | only honoured the *first* time the container boots against an empty `rabbitmq` volume — changing it later does nothing until the volume is dropped |
-| `RABBITMQ_ERLANG_COOKIE` | `env/.env.rabbitmq` | must stay stable across restarts or the node cannot rejoin its own persisted data; `openssl rand -hex 32` |
-| `REDIS_PASSWORD` (env) ↔ `requirepass` (conf) | `env/.env.redis` and `services/redis/redis.conf` | **must match exactly** — Redis reads its own password from `redis.conf`, not from the environment, so these are two independent settings a human has to keep in sync. A mismatch is `NOAUTH`/`WRONGPASS` from any client, including the healthcheck |
+### 4. `Docker/env/.env.postgres-exporter` (`postgres-exporter` Service)
 
-The Redis healthcheck (`redis-cli -a $$REDIS_PASSWORD ping`) and the RabbitMQ one
-(`rabbitmq-diagnostics ping`) are what `fastapi`'s `depends_on: condition: service_healthy`
-waits on — a wrong password fails the healthcheck, not just a client connection, so
-`docker compose ps` shows it directly rather than the app failing later with a vague error.
+Based on `Docker/env/.env.example.postgres-exporter`:
 
-Ports on the host: AMQP `5672`, RabbitMQ's management UI `15672` (browse to `/rabbitmq/` on it, log in with
-`RABBITMQ_DEFAULT_USER`/`RABBITMQ_DEFAULT_PASS`), Redis `6379`. All three are also reachable
-inside the `backend` network at their service names (`rabbitmq`, `redis`) — that is what a
-future `RABBITMQ_HOST=rabbitmq` / `REDIS_HOST=redis` in `env/.env.app` would point at.
+```env
+DATA_SOURCE_URI=pgvector:5432/<your-db-name>?sslmode=disable
+DATA_SOURCE_USER=postgres
+DATA_SOURCE_PASSWORD=<your-postgres-password>
+```
 
 ## Observability
 

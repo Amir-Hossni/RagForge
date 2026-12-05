@@ -1,349 +1,889 @@
-# RagForge — Docker Deployment Guide
+# Docker Commands & Deployment Guide
 
-This guide documents the containerized deployment and observability stack for **RagForge**. For application architecture, API endpoints, and local non-Docker development, see the [root `README.md`](../README.md).
+This guide covers building, running, monitoring, and managing all application services using Docker Compose.
 
-All services are defined in [`Docker/docker-compose.yaml`](docker-compose.yaml). **Run every `docker compose` command from the `Docker/` directory.**
+## 1. Docker Services Overview
 
----
+The application consists of the following services:
 
-## Table of Contents
+| Service | Description | Port |
+|---|---|---|
+| `fastapi` | FastAPI application | `8000` |
+| `nginx` | Reverse proxy | `80` |
+| `pgvector` | PostgreSQL with pgvector extension | `5430:5432` |
+| `qdrant` | Vector database | `6333`, `6334` |
+| `prometheus` | Metrics collection and monitoring | `9090` |
+| `grafana` | Monitoring dashboards | `3000` |
+| `node-exporter` | System metrics exporter | `9100` |
+| `postgres-exporter` | PostgreSQL metrics exporter | `9187` |
 
-- [Docker Deployment Overview](#docker-deployment-overview)
-- [Architecture and Services](#architecture-and-services)
-- [Prerequisites](#prerequisites)
-- [Docker Directory Structure](#docker-directory-structure)
-- [Environment Configuration](#environment-configuration)
-- [Docker Compose Configuration](#docker-compose-configuration)
-- [Starting the Environment](#starting-the-environment)
-- [Stopping the Environment](#stopping-the-environment)
-- [Rebuilding Services](#rebuilding-services)
-- [Viewing Logs](#viewing-logs)
-- [Accessing Running Containers](#accessing-running-containers)
-- [Database Operations](#database-operations)
-- [Nginx Configuration](#nginx-configuration)
-- [Monitoring with Prometheus and Grafana](#monitoring-with-prometheus-and-grafana)
-- [Exporters](#exporters)
-- [Volumes and Persistent Data](#volumes-and-persistent-data)
-- [Troubleshooting](#troubleshooting)
-- [Cleanup and Reset Operations](#cleanup-and-reset-operations)
+All services communicate through the Docker network:
 
----
+`backend`
 
-## Docker Deployment Overview
+### Application URLs
 
-The Docker stack runs the RagForge FastAPI application behind an Nginx reverse proxy alongside:
-- **PostgreSQL 18 with `pgvector`** for relational storage (`projects`, `assets`, `chunks`) and optional vector storage (`VECTOR_DB_BACKEND=PGVECTOR`).
-- **Qdrant** for dedicated vector similarity storage (`VECTOR_DB_BACKEND=QDRANT`).
-- **Prometheus**, **Grafana**, **PostgreSQL Exporter**, and **Node Exporter** for application, database, vector store, and host metrics.
-
-On startup, the `fastapi` container executes [`Docker/ragapp/entrypoint.sh`](ragapp/entrypoint.sh), which automatically runs `alembic upgrade head` before launching Uvicorn on port `8000`.
+| Service | URL |
+|---|---|
+| FastAPI | http://localhost:8000 |
+| FastAPI through Nginx | http://localhost |
+| PostgreSQL | localhost:5430 |
+| Qdrant Dashboard | http://localhost:6333/dashboard |
+| Prometheus | http://localhost:9090 |
+| Grafana | http://localhost:3000 |
 
 ---
 
-## Architecture and Services
+## 2. Navigate to Docker Directory
 
-All containers attach to a shared bridge network named **`backend`** and use `restart: always`.
-
-| Service | Container Name | Image / Build | Host Port(s) | Dependencies | Purpose |
-|---|---|---|---|---|---|
-| `fastapi` | `fastapi` | Built from `..` via `Docker/ragapp/Dockerfile` | `8000:8000` | `pgvector` (`service_healthy`), `qdrant` (`service_started`) | RagForge FastAPI backend (4 Uvicorn workers) |
-| `nginx` | `nginx` | `nginx:stable-perl` | `80:80` | `fastapi` | Reverse proxy for `/` and `/metrics_SS5gon1_11` |
-| `pgvector` | `pgvector` | `pgvector/pgvector:0.8.7-pg18-trixie` | `5430:5432` | — | PostgreSQL 18 database with `pgvector` extension |
-| `qdrant` | `Qdrant` | `qdrant/qdrant:v1-unprivileged` | `6333:6333`, `6334:6334` | — | Qdrant HTTP API/dashboard (`6333`) & gRPC (`6334`) |
-| `prometheus` | `prometheus` | `prom/prometheus:v3-distroless` | `9090:9090` | — | Metrics scraper & TSDB |
-| `grafana` | `grafana` | `grafana/grafana:13.1` | `3000:3000` | `prometheus` | Metrics visualization UI |
-| `node-exporter` | `node-exporter` | `prom/node-exporter:v1-distroless` | `9100:9100` | — | Host OS CPU, memory, disk, and network metrics |
-| `postgres-exporter` | `Postgre-exporter` | `prometheuscommunity/postgres-exporter:v0` | `9187:9187` | `pgvector` | PostgreSQL metrics exporter for Prometheus |
-
-### Service Communication Flow
-
-- External HTTP traffic reaches **Nginx** on `http://localhost` (port `80`) or directly reaches **FastAPI** on `http://localhost:8000`.
-- Inside the `backend` network, services resolve each other by service name (`fastapi:8000`, `pgvector:5432`, `qdrant:6333`, `postgres-exporter:9187`, `node-exporter:9100`, `prometheus:9090`).
-- Host-side PostgreSQL clients connect on `localhost:5430` (mapped to container port `5432`).
-
----
-
-## Prerequisites
-
-- **Docker Engine** and **Docker Compose v2** (`docker compose version`)
-- Repository root files required for the `fastapi` image build:
-  - `alembic.ini` must exist in the repository root (`cp alembic.ini.example alembic.ini` from the root directory before building, because `Docker/ragapp/Dockerfile` copies `alembic.ini` from context `..` and `alembic.ini` is gitignored).
-- Environment files created in `Docker/env/` from the provided templates.
-
----
-
-## Docker Directory Structure
-
-```text
-Docker/
-├── .env.example                      # Unused legacy template (docker-compose.yaml uses Docker/env/)
-├── .gitignore                        # Ignores env/.env* (except templates) and alembic.ini
-├── README.md                         # This file
-├── docker-compose.yaml               # Full stack definition
-├── env/
-│   ├── .env.example.app              # Template for FastAPI app env
-│   ├── .env.example.grafana          # Template for Grafana env
-│   ├── .env.example.postgres         # Template for PostgreSQL env
-│   ├── .env.example.postgres-exporter# Template for Postgres Exporter env
-│   ├── .env.app                      # (gitignored) FastAPI environment variables
-│   ├── .env.grafana                  # (gitignored) Grafana credentials/settings
-│   ├── .env.postgres                 # (gitignored) PostgreSQL credentials
-│   └── .env.postgres-exporter        # (gitignored) Postgres Exporter DSN/credentials
-├── nginx/
-│   └── nginx.conf                    # Nginx virtual host & proxy config
-├── prometheus/
-│   └── prometheus.yaml               # Prometheus scrape configuration
-└── ragapp/
-    ├── Dockerfile                    # Python 3.14-slim + uv image build
-    └── entrypoint.sh                 # Runs `alembic upgrade head` then CMD
-```
-
----
-
-## Environment Configuration
-
-`docker-compose.yaml` injects per-service environment files from `Docker/env/` via `env_file:`. Copy each `.env.example.*` template to its corresponding `.env.*` file before starting the stack:
+Run all Docker Compose commands from the `Docker` directory:
 
 ```bash
 cd Docker
-cp env/.env.example.app env/.env.app
-cp env/.env.example.postgres env/.env.postgres
-cp env/.env.example.grafana env/.env.grafana
-cp env/.env.example.postgres-exporter env/.env.postgres-exporter
 ```
 
-> **Note:** `env/.env*` files are ignored by `Docker/.gitignore`. Never commit real credentials or API keys.
+All commands below assume you are inside this directory.
 
-### 1. `Docker/env/.env.app` (FastAPI Service)
+---
 
-Uses the same settings documented in the [root `README.md`](../README.md#environment-configuration), adjusted for container hostnames on the `backend` network:
+## 3. Run the Entire Application
 
-- **PostgreSQL connection (must match `env/.env.postgres`):**
-  ```env
-  POSTGRES_USERNAME="postgres"
-  POSTGRES_PASSWORD="<your-postgres-password>"
-  POSTGRES_HOST="pgvector"
-  POSTGRES_PORT=5432
-  POSTGRES_MAIN_DATABASE="<your-db-name>"
-  ```
-- **Vector DB configuration:**
-  - For Qdrant server mode (recommended because the container runs 4 Uvicorn workers):
-    ```env
-    VECTOR_DB_BACKEND="QDRANT"
-    VECTOR_DB_URL="http://qdrant:6333"
-    VECTOR_DB_DISTANCE_METRIC="cosine"
+Start all services in detached mode:
+
+```bash
+sudo docker compose up -d
+```
+
+Build the FastAPI image if needed, then start all services:
+
+```bash
+sudo docker compose up -d --build
+```
+
+Check the status of all services:
+
+```bash
+sudo docker compose ps
+```
+
+Validate the Docker Compose configuration:
+
+```bash
+sudo docker compose config
+```
+
+---
+
+## 4. Build and Rebuild Docker Images
+
+### Build FastAPI Image
+
+```bash
+sudo docker compose build fastapi
+```
+
+### Rebuild FastAPI Image Without Cache
+
+```bash
+sudo docker compose build --no-cache fastapi
+```
+
+### Rebuild and Restart FastAPI
+
+```bash
+sudo docker compose up -d --build fastapi
+```
+
+### Rebuild All Services That Have Build Configurations
+
+```bash
+sudo docker compose build
+```
+
+> **Note:** Only FastAPI has a `build` configuration in the current Docker Compose file. The other services use prebuilt images.
+
+### Pull Latest Images
+
+```bash
+sudo docker compose pull
+```
+
+### Pull a Specific Service Image
+
+```bash
+sudo docker compose pull qdrant
+```
+
+Replace `qdrant` with the desired service name.
+
+---
+
+## 5. Run Individual Services
+
+You can start any service independently using:
+
+```bash
+sudo docker compose up -d <service_name>
+```
+
+### FastAPI
+
+```bash
+sudo docker compose up -d --build fastapi
+```
+
+FastAPI depends on:
+- `qdrant`
+- `pgvector`
+
+Docker Compose starts these dependencies automatically when needed.
+
+**Important:** The FastAPI entrypoint executes database migrations before starting Uvicorn:
+
+```bash
+alembic upgrade head
+```
+
+If migrations fail, FastAPI will not start.
+
+### Nginx
+
+```bash
+sudo docker compose up -d nginx
+```
+
+### PostgreSQL / PGVector
+
+```bash
+sudo docker compose up -d pgvector
+```
+
+### Qdrant
+
+```bash
+sudo docker compose up -d qdrant
+```
+
+### Prometheus
+
+```bash
+sudo docker compose up -d prometheus
+```
+
+### Grafana
+
+```bash
+sudo docker compose up -d grafana
+```
+
+### Node Exporter
+
+```bash
+sudo docker compose up -d node-exporter
+```
+
+### PostgreSQL Exporter
+
+```bash
+sudo docker compose up -d postgres-exporter
+```
+
+---
+
+## 6. Stop and Restart Services
+
+### Stop All Services
+
+```bash
+sudo docker compose stop
+```
+
+### Stop a Specific Service
+
+```bash
+sudo docker compose stop fastapi
+```
+
+### Start Previously Stopped Services
+
+```bash
+sudo docker compose start
+```
+
+### Start a Specific Stopped Service
+
+```bash
+sudo docker compose start fastapi
+```
+
+### Restart All Services
+
+```bash
+sudo docker compose restart
+```
+
+### Restart a Specific Service
+
+```bash
+sudo docker compose restart fastapi
+```
+
+### Restart Multiple Services
+
+```bash
+sudo docker compose restart fastapi nginx
+```
+
+---
+
+## 7. View Logs
+
+### View Logs of All Services
+
+```bash
+sudo docker compose logs
+```
+
+### Follow Logs in Real Time
+
+```bash
+sudo docker compose logs -f
+```
+
+### View the Last 100 Log Lines
+
+```bash
+sudo docker compose logs --tail=100
+```
+
+### View Logs of a Specific Service
+
+```bash
+sudo docker compose logs fastapi
+```
+
+### Follow Logs of a Specific Service
+
+```bash
+sudo docker compose logs -f fastapi
+```
+
+### Follow Logs of Multiple Services
+
+```bash
+sudo docker compose logs -f fastapi pgvector qdrant
+```
+
+### View FastAPI Logs During Startup
+
+```bash
+sudo docker compose logs -f --tail=100 fastapi
+```
+
+---
+
+## 8. Access Running Containers
+
+Use `docker compose exec` to execute commands inside running containers.
+
+### Access FastAPI Container
+
+```bash
+sudo docker compose exec fastapi sh
+```
+
+### Access PostgreSQL Container
+
+```bash
+sudo docker compose exec pgvector sh
+```
+
+### Access PostgreSQL CLI
+
+```bash
+sudo docker compose exec pgvector sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+### Access Qdrant Container
+
+```bash
+sudo docker compose exec qdrant sh
+```
+
+### Access Grafana Container
+
+```bash
+sudo docker compose exec grafana sh
+```
+
+Exit the container shell:
+
+```bash
+exit
+```
+
+---
+
+## 9. Monitor Services and Resource Usage
+
+### List Running Containers
+
+```bash
+sudo docker compose ps
+```
+
+### Show All Containers, Including Stopped Ones
+
+```bash
+sudo docker compose ps -a
+```
+
+### Display Resource Usage
+
+```bash
+sudo docker stats
+```
+
+### Display Docker Images
+
+```bash
+sudo docker images
+```
+
+### Display Docker Volumes
+
+```bash
+sudo docker volume ls
+```
+
+### Display Docker Networks
+
+```bash
+sudo docker network ls
+```
+
+### Inspect a Specific Container
+
+```bash
+sudo docker inspect fastapi
+```
+
+---
+
+## 10. Database and Vector Database Management
+
+### PostgreSQL / PGVector
+
+PostgreSQL is exposed on port `5430` on the host machine.
+
+Connection details are configured through:
+
+`Docker/env/.env.postgres`
+
+Access PostgreSQL from inside its container:
+
+```bash
+sudo docker compose exec pgvector sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+### Qdrant
+
+Qdrant exposes:
+
+- REST API: `6333`
+- gRPC API: `6334`
+
+Dashboard:
+
+http://localhost:6333/dashboard
+
+### Database Persistence
+
+The following Docker volumes preserve application data:
+
+| Volume | Purpose |
+|---|---|
+| `pgvector_rag_data` | PostgreSQL data |
+| `qdrant_data` | Qdrant storage |
+| `prometheus_data` | Prometheus metrics data |
+| `grafana_data` | Grafana data |
+| `fastapi_data` | FastAPI assets |
+
+These volumes persist even when containers are stopped or removed using `docker compose down`.
+
+---
+
+## 11. Monitoring Configuration
+
+Prometheus configuration is located at:
+
+`Docker/prometheus/prometheus.yaml`
+
+Prometheus collects metrics from the following targets:
+
+| Job | Target | Metrics Path |
+|---|---|---|
+| FastAPI | `fastapi:8000` | `/metrics_SS5gon1_11` |
+| PostgreSQL | `postgres-exporter:9187` | `/metrics` |
+| Prometheus | `localhost:9090` | `/metrics` |
+| Qdrant | `qdrant:6333` | `/metrics` |
+| Node Exporter | `node-exporter:9100` | `/metrics` |
+
+After modifying the Prometheus configuration, restart the service:
+
+```bash
+sudo docker compose restart prometheus
+```
+
+Alternatively, reload the configuration through Prometheus:
+
+```bash
+curl -X POST http://localhost:9090/-/reload
+```
+
+This endpoint is enabled through:
+
+`--web.enable-lifecycle`
+
+---
+
+## 12. Remove Containers and Clean Up
+
+### Stop and Remove Containers and Compose Network
+
+```bash
+sudo docker compose down
+```
+
+This removes containers and the Compose network but preserves named volumes.
+
+### Remove Containers and Recreate Them
+
+```bash
+sudo docker compose down
+sudo docker compose up -d
+```
+
+### Remove Containers, Network, and Persistent Volumes
+
+**Warning:** This command permanently deletes the named Docker volumes associated with this Compose project, including PostgreSQL, Qdrant, Prometheus, and Grafana data.
+
+```bash
+sudo docker compose down -v
+```
+
+Do not use this command unless you intentionally want to delete the persisted data.
+
+---
+
+## 13. Common Workflows
+
+### Workflow 1: Run the Application for the First Time
+
+```bash
+cd Docker
+sudo docker compose up -d --build
+sudo docker compose ps
+```
+
+### Workflow 2: Update Python Application Code
+
+When application source code changes, rebuild the FastAPI image:
+
+```bash
+sudo docker compose up -d --build fastapi
+```
+
+### Workflow 3: Update Docker Configuration
+
+After modifying Docker Compose configuration:
+
+```bash
+sudo docker compose config
+sudo docker compose up -d
+```
+
+### Workflow 4: Debug FastAPI
+
+```bash
+sudo docker compose ps
+sudo docker compose logs -f --tail=100 fastapi
+```
+
+### Workflow 5: Restart the Entire Application
+
+```bash
+sudo docker compose restart
+```
+
+### Workflow 6: Rebuild FastAPI Without Cache
+
+```bash
+sudo docker compose build --no-cache fastapi
+sudo docker compose up -d fastapi
+```
+
+---
+
+## 14. Important Notes
+
+- Run Docker Compose commands from the `Docker` directory.
+- Use `sudo` when your Docker environment requires elevated permissions.
+- FastAPI runs database migrations automatically through `entrypoint.sh` before starting Uvicorn.
+- PostgreSQL and Qdrant data are persisted using Docker named volumes.
+- Rebuild the FastAPI image after modifying application source code because the Dockerfile copies the source into the image.
+- Restart Prometheus after changing its configuration, or use its enabled reload endpoint.
+- Use `docker compose logs -f <service_name>` when troubleshooting individual services.
+- Avoid `docker compose down -v` unless you intend to delete persistent data.
+
+# Docker Volumes Commands
+
+Docker Volumes are used to persist data generated and used by Docker containers. They allow data to survive container removal or recreation.
+
+## 1. List Volumes
+
+Display all Docker volumes:
+
+```bash
+sudo docker volume ls
+```
+
+## 2. Inspect a Volume
+
+Display detailed information about a specific volume:
+
+```bash
+sudo docker volume inspect <volume_name>
+```
+
+Example:
+
+```bash
+sudo docker volume inspect Docker_pgvector_rag_data
+```
+
+## 3. Create a Volume
+
+Create a new Docker volume:
+
+```bash
+sudo docker volume create <volume_name>
+```
+
+Example:
+
+```bash
+sudo docker volume create my_volume
+```
+
+## 4. Remove a Volume
+
+Remove a specific volume:
+
+```bash
+sudo docker volume rm <volume_name>
+```
+
+**Note:** The volume must not be attached to any container.
+
+## 5. Remove Unused Volumes
+
+Remove all unused Docker volumes:
+
+```bash
+sudo docker volume prune
+```
+
+Skip the confirmation prompt:
+
+```bash
+sudo docker volume prune -f
+```
+
+**Warning:** This permanently deletes all unused volumes and their stored data.
+
+## 6. Inspect All Volumes Used by a Container
+
+Display the volumes and mounts attached to a container:
+
+```bash
+sudo docker inspect <container_name> --format '{{json .Mounts}}'
+```
+
+Example:
+
+```bash
+sudo docker inspect pgvector --format '{{json .Mounts}}'
+```
+
+## 7. Display Volume Mount Information
+
+Display mount source and destination:
+
+```bash
+sudo docker inspect <container_name> --format '{{range .Mounts}}{{println .Name "->" .Destination}}{{end}}'
+```
+
+## 8. Backup a Docker Volume
+
+Create a compressed backup of a volume:
+
+```bash
+sudo docker run --rm \
+  -v <volume_name>:/source:ro \
+  -v "$(pwd)":/backup \
+  alpine \
+  tar -czf /backup/<backup_name>.tar.gz -C /source .
+```
+
+Example:
+
+```bash
+sudo docker run --rm \
+  -v Docker_pgvector_rag_data:/source:ro \
+  -v "$(pwd)":/backup \
+  alpine \
+  tar -czf /backup/pgvector_backup.tar.gz -C /source .
+```
+
+## 9. Restore a Docker Volume
+
+Restore a backup into an existing volume:
+
+```bash
+sudo docker run --rm \
+  -v <volume_name>:/target \
+  -v "$(pwd)":/backup \
+  alpine \
+  tar -xzf /backup/<backup_name>.tar.gz -C /target
+```
+
+**Important:** Stop the containers using the volume before restoring data. For PostgreSQL, prefer a database-level backup using `pg_dump` when possible.
+
+## 10. Docker Compose Volumes
+
+List volumes declared in the Compose configuration:
+
+```bash
+sudo docker compose config --volumes
+```
+
+List volumes associated with the current Compose project:
+
+```bash
+sudo docker compose ps -a
+```
+
+Stop and remove containers and networks while preserving volumes:
+
+```bash
+sudo docker compose down
+```
+
+Stop and remove containers, networks, and associated Compose volumes:
+
+```bash
+sudo docker compose down -v
+```
+
+**Warning:** `docker compose down -v` deletes the Compose-managed volumes and their persistent data.
+
+---
+
+## Project Volumes
+
+The project uses the following named volumes:
+
+| Volume | Purpose |
+|---|---|
+| `pgvector_rag_data` | PostgreSQL database persistence |
+| `qdrant_data` | Qdrant vector database persistence |
+| `prometheus_data` | Prometheus metrics and time-series data |
+| `grafana_data` | Grafana dashboards and configuration |
+| `fastapi_data` | FastAPI application assets |
+
+**Important:** Always verify the actual volume names using `docker volume ls`. Docker Compose may add a project-name prefix to volume names.
+
+# Docker Setup for MiniRAG Application
+
+This directory contains the Docker setup for the MiniRAG application, including all necessary services for development and monitoring.
+
+## Services
+
+- **FastAPI Application**: Main application running on Uvicorn
+- **Nginx**: Web server for serving the FastAPI application
+- **PostgreSQL (pgvector)**: Vector-enabled database for storing embeddings
+- **Postgres-Exporter**: Exports PostgreSQL metrics for Prometheus
+- **Qdrant**: Vector database for similarity search
+- **Prometheus**: Metrics collection
+- **Grafana**: Visualization dashboard for metrics
+- **Node-Exporter**: System metrics collection
+
+## Setup Instructions
+
+### 1. Set up environment files
+
+Create your environment files from the examples:
+
+```bash
+# Create all required .env files from examples
+cd docker/env
+cp .env.example.app .env.app
+cp .env.example.postgres .env.postgres
+cp .env.example.grafana .env.grafana
+cp .env.example.postgres-exporter .env.postgres-exporter
+
+# Setup the Alembic configuration for the FastAPI application
+cd ..
+cd docker/minirag
+cp alembic.example.ini alembic.ini
+
+### 2. Start the services
+
+```bash
+cd docker
+docker compose up --build -d
+```
+
+To start only specific services:
+
+```bash
+docker compose up -d fastapi nginx pgvector qdrant
+```
+
+If you encounter connection issues, you may want to start the database services first and let them initialize before starting the application:
+
+```bash
+# Start databases first
+docker compose up -d pgvector qdrant postgres-exporter
+# Wait for databases to be healthy
+sleep 30
+# Start the application services
+docker compose up fastapi nginx prometheus grafana node-exporter --build -d
+```
+
+In case deleting all containers and volumes is necessary, you can run:
+
+```bash
+docker compose down -v --remove-orphans
+```
+
+### 3. Access the services
+
+- FastAPI Application: http://localhost:8000
+- FastAPI Documentation: http://localhost:8000/docs
+- Nginx (serving FastAPI): http://localhost
+- Prometheus: http://localhost:9090
+- Grafana: http://localhost:3000
+- Qdrant UI: http://localhost:6333/dashboard
+
+## Volume Management
+
+### Managing Docker Volumes
+
+Docker volumes are used to persist data generated by and used by Docker containers. Here are some commands to manage your volumes:
+
+1. **List all volumes**:
+   ```bash
+   docker volume ls
+   ```
+2. **Inspect a volume**:
+   ```bash
+   docker volume inspect <volume_name>
+   ```
+
+   - list files in a volume:
+   ```bash
+   docker run --rm -v <volume_name>:/data busybox ls -l /data
+   ```
+
+3. **Remove a volume**:
+   ```bash
+   docker volume rm <volume_name>
+   ```
+4. **Prune unused volumes**:
+   ```bash
+    docker volume prune
     ```
-  - For PostgreSQL pgvector mode:
-    ```env
-    VECTOR_DB_BACKEND="PGVECTOR"
-    VECTOR_DB_DISTANCE_METRIC="cosine"
-    VECTOR_DB_PGVEC_STORAGE_TYPE="vector"
-    VECTOR_DB_PGVEC_INDEX_THRESHOLD=1000
+
+5. **Backup volume for migration**:
+   ```bash
+    docker run --rm -v <volume_name>:/volume -v $(pwd):/backup alpine tar cvf /backup/backup.tar /volume
     ```
-- **LLM & Embedding credentials:** Set `GENERATION_BACKEND`, `EMBEDDING_BACKEND`, model IDs, `EMBEDDING_MODEL_SIZE`, and provider API keys as needed.
-  - Note: `Docker/docker-compose.yaml` does not currently define `extra_hosts` for `host.docker.internal`; if connecting to a host-local Ollama server on Linux, add `extra_hosts` or expose Ollama appropriately.
 
-### 2. `Docker/env/.env.postgres` (`pgvector` Service)
+6. **Restore volume from backup**:
+   ```bash
+    docker run --rm -v <volume_name>:/volume -v $(pwd):/backup alpine sh -c "cd /volume && tar xvf /backup/backup.tar --strip 1"
+    ```
 
-```env
-POSTGRES_USER=postgres
-POSTGRES_PASSWORD=<your-postgres-password>
-POSTGRES_DB=<your-db-name>
-```
+7. **Remove all volumes**:
+    ```bash
+    docker volume rm $(docker volume ls -q)
+    ```
 
-The `pgvector` healthcheck (`pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}`) relies on these variables.
+**NOTE**: For PostgreSQL specifically, you might want to consider using PostgreSQL's built-in tools like `pg_dump` and `pg_restore` for more reliable backups, especially for live databases.
 
-### 3. `Docker/env/.env.grafana` (`grafana` Service)
+## Monitoring
 
-Based on `Docker/env/.env.example.grafana`:
+### FastAPI Metrics
 
-```env
-GF_SECURITY_ADMIN_USER=admin
-GF_SECURITY_ADMIN_PASSWORD=<your-grafana-password>
-GF_USEER_ALLOW_SIGN_UP=false
-```
+FastAPI is configured to expose Prometheus metrics at the `/metrics` endpoint. These metrics include:
 
-*(Note: `Docker/env/.env.example.grafana` contains `GF_USEER_ALLOW_SIGN_UP`; Grafana's standard setting name is `GF_USERS_ALLOW_SIGN_UP`.)*
+- Request counts
+- Request latencies
+- Status codes
 
-### 4. `Docker/env/.env.postgres-exporter` (`postgres-exporter` Service)
+Prometheus is configured to scrape these metrics automatically.
 
-Based on `Docker/env/.env.example.postgres-exporter`:
+### Visualizing Metrics in Grafana
 
-```env
-DATA_SOURCE_URI=pgvector:5432/<your-db-name>?sslmode=disable
-DATA_SOURCE_USER=postgres
-DATA_SOURCE_PASSWORD=<your-postgres-password>
-```
+1. Log into Grafana at http://localhost:3000 (default credentials: admin/admin_password)
+2. Add Prometheus as a data source (URL: http://prometheus:9090)
+3. Import dashboards for FastAPI, PostgreSQL, and Qdrant
 
-## Observability
+#### Dashboards URLs
 
-Prometheus scrapes; Grafana draws. Targets are in `services/prometheus/prometheus.yml`:
+https://grafana.com/grafana/dashboards/22676-fastapi-observability/?utm_source=chatgpt.com
 
-`prometheus` · `notebookllm` (the app's `/metrics`) · `postgres` · `node` · `qdrant`
+https://grafana.com/grafana/dashboards/1860-node-exporter-full/?utm_source=chatgpt.com
 
-The app's own metrics are defined in one file, `src/shared/utils/metrics.py`. Beyond the usual HTTP
-rate/errors/duration, they cover the parts that actually cost time here: per-stage ingest
-duration, embedding latency and batch size, generation time-to-first-token and token counts,
-retrieval latency and hit counts, and whether an answer was grounded.
+https://grafana.com/grafana/dashboards/24603-qdrant-prometheus-metrics-only-by-divakar-r/?utm_source=chatgpt.com
 
-Labels are deliberately bounded — `provider`, `model`, `stage` — and never carry a `chat_id`
-or `asset_id`. Each distinct label value is a separate time series that is never reclaimed;
-labelling by notebook id is the standard way to kill a Prometheus instance.
+https://grafana.com/grafana/dashboards/25393-postgresql/?utm_source=chatgpt.com
 
-**Two dashboards are provisioned automatically**, along with the Prometheus data source — no
-manual import, and nothing to add by hand:
 
-| dashboard | what it is for |
-| --- | --- |
-| **NotebookLLM-minus — FastAPI Observability** | the app. Request rate, error share, p99 latency, requests in flight, plus ingest-stage duration and embedding/generation latency. A **PostgreSQL** row at the bottom carries database size, connections against the pool ceiling, insert/fetch rates and cache hit ratio — enough to tell whether a slow upload was the database or the model. |
-| **PostgreSQL — notebookllm-minus** | the database in depth: 35 panels of connection, transaction, lock and I/O detail. Where you go when the row above says something is wrong. |
-| **Host (node exporter) — notebookllm-minus** | the machine: CPU, memory, disk, network. 140 panels (Node Exporter Full, 1860). |
+## Development Workflow
 
-Both are adapted from community dashboards (16110 and 9628) with their queries rewritten onto
-this project's metric names — `http_requests_total` rather than `fastapi_requests_total`,
-`handler` rather than `path`, and a `$job` variable in place of `$app_name`.
-
-`Docker/services/grafana/dashboards/` is watched on a 30-second interval, so editing a JSON there
-updates Grafana without a restart.
-
-**Four panels on the PostgreSQL dashboard are permanently empty**, and it is not a
-misconfiguration: *Buffers (bgwriter)* and *Checkpoint Stats* read `pg_stat_bgwriter`
-columns that PostgreSQL 17 moved to `pg_stat_checkpointer`. This runs PostgreSQL 18, so the
-exporter's `stat_bgwriter` collector finds nothing — enabling it changes nothing, which is why
-it is not enabled. *Lock tables* is empty for a related reason. `--collector.postmaster` **is**
-enabled, because the *Start Time* panel needs it and it does work.
-
-### Guardrails
-
-With `GUARDRAILS_ENABLED=true` in `.env.app`, a guard model checks every question before the
-answer model sees it, and checks the answer passage by passage as it streams. Each stage has
-its own queue and worker, `celery-guardrail-input` and `celery-guardrail-output`. Checks are
-micro-batched: a batch is judged as soon as `GUARDRAIL_BATCH_SIZE` checks are waiting **or**
-`GUARDRAIL_BATCH_MAX_WAIT_S` has passed, so a lone request never waits for the batch to fill.
-
-Watch `guardrail_batch_size`, `guardrail_wait_seconds` and `guardrail_verdicts_total` in
-Prometheus. A `source="fail_mode"` verdict means a check could not complete (worker down,
-timeout, guard output unparseable) and `GUARDRAIL_FAIL_MODE` decided instead.
-
-### LLM tracing and prompt versions: Langfuse
-
-Prometheus answers "how slow, how often". Langfuse answers "what did the model actually see and
-say": one trace per chat answer, with the input guardrail, the query plan, each retrieval and
-rerank, each sub-answer, the streamed synthesis and every output-guardrail check nested under it,
-plus token usage per generation and the prompt version that produced it. Worker tasks (ingest
-correction, Studio, memory, guardrail batches) continue the trace that queued them.
-
-It is a compose profile, because it adds six containers (web, worker, postgres, clickhouse,
-minio, redis):
-
-```bash
-cp env.example/.env.langfuse env/.env.langfuse     # fill in every REPLACE_ME
-docker compose --profile langfuse up -d            # or COMPOSE_PROFILES=langfuse in Docker/.env
-```
-
-The UI is on **http://localhost:3001**. The `LANGFUSE_INIT_*` values create the org, project,
-API keys and first user on first boot. Copy the two project keys into `env/.env.app` and set
-`LANGFUSE_ENABLED=true` there. Then push the prompts once:
-
-```bash
-docker compose exec fastapi python ../scripts/langfuse_seed_prompts.py   # or locally: cd src && uv run python ../scripts/langfuse_seed_prompts.py
-```
-
-From then on, a prompt edited in the Langfuse UI goes live when the `production` label is moved
-to it, within `LANGFUSE_PROMPT_CACHE_TTL` seconds and with no deploy. The locale files in
-`src/application/prompts/locales/` stay the fallback: with Langfuse off or unreachable, the app
-serves them unchanged. `LANGFUSE_CAPTURE_IO=false` keeps traces but redacts prompt and answer
-text.
-
-**`node_exporter` runs on the host, not as a container.** Docker Desktop's VM refuses the
-`/` slave-propagation mount the container needs, and would report the VM rather than the
-machine even if it did not. It is a `systemd --user` unit:
-
-```bash
-systemctl --user status node_exporter        # ~/.config/systemd/user/node_exporter.service
-curl -s localhost:9100/metrics | head        # the binary is ~/.local/bin/node_exporter
-loginctl enable-linger $USER                 # keep it running when logged out
-```
-
-Prometheus reaches it at `host.docker.internal:9100`, which resolves from Desktop's containers.
-If the `node` target goes down, check the user service first — nothing in compose can restart it.
-
-**`/nlp/health` is deliberately not scraped.** It performs a real embedding inference on every
-call, so a 15-second scrape would fire a GPU inference four times a minute forever, pinning the
-embedding model in VRAM and evicting the chat model. It stays an on-demand tool.
-
-## Things that will catch you out
-
-**The app has no host port of its own.** Everything goes through nginx on `NGINX_PORT` (8081),
-which denies `/metrics` and forwards the client's address and scheme. Prometheus still reaches
-the app internally at `fastapi:8000`. For a quick look from the host without nginx, use
-`docker compose exec fastapi python -c "..."` or temporarily add a `ports:` block back.
-
-**Everyone signs in.** The app is behind email + password accounts (`/login`). Each account
-sees only its own notebooks. Set `AUTH_COOKIE_SECURE=true` in `env/.env.app` once the site is
-served over HTTPS, and keep `DOCS_ENABLED=false` in production: `/docs` lists every route.
-
-**One uvicorn worker, on purpose.** The lifespan builds a single provider cache and runs
-Alembic under an advisory lock, and the Prometheus counters are per-process. With `--workers N`
-a scrape hits one worker at random, counters appear to jump backwards, and `rate()` produces
-nonsense. Scale with more containers; Prometheus will `sum()` them.
-
-**GPU memory is the real constraint on a small card.** On an 8 GB GPU, `qwen3-embedding:8b`
-(6.2 GB) and `gemma4:e4b` (9.6 GB) cannot both be resident, so Ollama evicts one to load the
-other. A slow upload usually shows up as `nvidia_smi_memory_used_bytes` churning, not as
-anything in the application metrics. `nvidia-exporter` needs the NVIDIA container toolkit
-(`nvidia-ctk runtime configure --runtime=docker`); without it that one service fails to start
-and the `gpu` scrape target sits DOWN.
-
-**cAdvisor is the heaviest thing in the stack.** It runs privileged with `--housekeeping_interval=30s`
-and `--docker_only=true` to keep it from using more CPU than the app it is watching. Drop it if
-you do not need per-container graphs.
-
-**Uploads are capped twice.** `MAX_FILE_SIZE` in `env/.env.app` (50 MB) and
-`client_max_body_size` in `services/nginx/gateway.conf` (64 MB). Raise the app's and nginx will reject the
-request with a 413 before the app ever sees it.
-
-**A citation's highlight needs `PDF_LOADER=pymupdf` set in `env/.env.app` — it is not
-inherited from anywhere.** This is the same class of failure as the `OLLAMA_HOST` one above:
-`PDF_LOADER` defaults to `pymupdf` in `Settings` itself, but if `env/.env.app` was copied
-from an older `env.example/` (or hand-edited before this default existed) and never got the
-line added, nothing errors — uploads still work, citations still open at the right page, the
-highlight is just silently never computed. Check it is actually present in the file the
-container reads, not only in `.env.example`.
-
-Real cost once it is set: pymupdf's word-by-word parsing is ~19x slower than `pypdf`, though
-it runs in parallel across a process pool sized to how many CPUs the container can actually
-use — checking both a `--cpus` quota and a `--cpuset-cpus` pin and taking the smaller, since
-a quota alone is invisible to the usual affinity check. A container with no CPU limit set (the
-default in this compose file) sees the host's full core count; one capped with `--cpus` or
-`deploy.resources.limits.cpus` sees close to the serial cost once that quota is small. See
-`PDF_LOADER` in `src/shared/utils/config.py` for the measurements.
+The FastAPI application is configured with hot-reloading. Any changes to the code in the `src/` directory will automatically reload the application.
 
 ## Troubleshooting
 
-**Compose says `env file ... env/.env.X not found`** — that file is missing from `env/`; copy
-it from `env.example/` and fill it in. If the missing file is `env/.env.nginx`, something is
-still passing the old `--env-file` flags (a shell with `COMPOSE_ENV_FILES` exported, or a
-systemd unit written before they were dropped) — remove them; nothing needs them now.
+### Connection Errors
 
-**`docker compose config` fails** — a YAML problem, and it names the line. Fix this before
-anything else; nothing downstream will work.
+If you see connection errors when starting the services:
 
-**The app exits at startup** with a pydantic validation error — a required key is missing from
-`env/.env.app`. The error names it.
+1. **Database Connection Refused**: This often happens when the FastAPI app tries to connect to databases before they're ready.
+   ```
+   Connection refused: [Errno 111] Connection refused
+   ```
+   
+   Solutions:
+   - Start database services first, wait, then start the application
+   - Check database logs: `docker compose logs pgvector`
+   - Ensure your database credentials in `.env.app` match those in `.env.postgres`
 
-**The app cannot reach Ollama** — from inside the container `localhost` is the container.
-`OLLAMA_HOST` must be `host.docker.internal`, not `localhost`, and `ollama serve` must be
-running on the host. (A stray `OLLAMA_BASE_URL` line does nothing — it is not a real setting
-any more and is silently ignored, which is exactly the failure mode this fixes: `OLLAMA_HOST`
-then keeps its `localhost` default and the app dials itself instead of the host.)
+2. **Restart the FastAPI service** after databases are running:
+   ```bash
+   docker compose restart fastapi
+   ```
 
-**A Prometheus target is DOWN** — check `http://localhost:9090/targets`. Targets are addressed
-by compose service name on the `backend` network, so a DOWN target usually means that service
-failed to start rather than a config error. `docker compose logs <service>`.
+3. **Check service status**:
+   ```bash
+   docker compose ps
+   ```
 
-**Grafana shows "no data"** — almost always the data source URL. It must be
-`http://prometheus:9090`, not `localhost:9090`.
-
-**The build ships hundreds of megabytes of context** — BuildKit is disabled, so
-`Dockerfile.dockerignore` is being ignored. See [The image](#the-image).
+4. **View logs** for more details:
+   ```bash
+   docker compose logs --tail=100 fastapi
+   docker compose logs --tail=100 pgvector
+   ```

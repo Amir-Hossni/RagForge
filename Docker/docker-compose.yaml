@@ -113,6 +113,7 @@ services:
   node-exporter:
     image: prom/node-exporter:v1-distroless
     container_name: node-exporter
+    pid: host  
     ports:
       - "9100:9100"
     volumes:

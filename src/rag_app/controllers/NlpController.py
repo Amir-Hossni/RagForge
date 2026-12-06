@@ -16,17 +16,17 @@ class NLPController(BaseController):
         
     def create_collection_name(self, project_id: str):
         # Create a unique collection name based on the project ID
-        return f"collection_{project_id}".strip()      
+        return f"collection_{self.vectordb_client.default_vector_size}_{project_id}".strip()      
     
     
-    def reset_vector_db_collection(self, project: Project):
+    async def reset_vector_db_collection(self, project: Project):
         collection_name = self.create_collection_name(project.project_id)
-        return self.vectordb_client.delete_collection(collection_name=collection_name)\
+        return await self.vectordb_client.delete_collection(collection_name=collection_name)\
             
             
-    def get_vector_db_collection_info(self, project: Project):
+    async def get_vector_db_collection_info(self, project: Project):
         collection_name = self.create_collection_name(project.project_id)
-        collection_info = self.vectordb_client.get_collection_info(collection_name=collection_name)
+        collection_info = await self.vectordb_client.get_collection_info(collection_name=collection_name)
         return collection_info
     
     
@@ -42,7 +42,7 @@ class NLPController(BaseController):
         )
         
         # create collection if not exists   
-        _ = self.vectordb_client.create_collection(
+        _ = await self.vectordb_client.create_collection(
             collection_name=collection_name,
             embedding_size=self.embedding_client.embedding_size,
             do_reset=do_reset
@@ -50,7 +50,7 @@ class NLPController(BaseController):
         )
         
         # index data into the collection
-        _ = self.vectordb_client.insert_many(
+        _ = await self.vectordb_client.insert_many(
                     collection_name=collection_name,
                     texts=texts,
                     metadata=metadata,
@@ -72,13 +72,13 @@ class NLPController(BaseController):
             document_type = DocumentTypeEnums.QUERY.value
             
         )
-        
-        if not vectors or len(vectors) == 0:
+        if not vectors:
             return False
+
         vector = vectors[0]
         # db semantic searce   
         
-        results = self.vectordb_client.search_by_vector(
+        results = await self.vectordb_client.search_by_vector(
             collection_name = collection_name,
             vector = vector, 
             limit = limit
@@ -112,7 +112,7 @@ class NLPController(BaseController):
         document_prompt = "\n".join([
             self.templateparser.get("rag", "document_prompt", {
                     "doc_num": idx + 1,
-                    "chunk_text": self.templateparser.process_text(doc.text)
+                    "chunk_text": doc.text
                 })
             
             for idx, doc in enumerate(retrieve_documents)

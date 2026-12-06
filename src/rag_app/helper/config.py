@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Optional
 from urllib.parse import quote_plus
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
+from typing import List
 class Settings(BaseSettings):
     
     
@@ -13,11 +13,7 @@ class Settings(BaseSettings):
     FILE_MAX_SIZE : int
     FILE_DEFAULT_CHUNK_SIZE : int
     
-    #database config
-    
-    # MONGODB_URI : str
-    # MONGODB_DATABASE : str
-    
+    ### DATABASE CONFIG ####
     POSTGRES_USERNAME: str
     POSTGRES_PASSWORD: str
     POSTGRES_HOST: str
@@ -64,6 +60,8 @@ class Settings(BaseSettings):
     
     OLLAMA_API_URL : Optional[str] = None
 
+    GENERATION_MODEL_ID_LITERAL : Optional[List[str]] = None
+
     GENERATION_MODEL_ID : Optional[str] = None
     EMBEDDING_MODEL_ID : Optional[str] = None
     EMBEDDING_MODEL_SIZE : Optional[int] = None
@@ -75,16 +73,19 @@ class Settings(BaseSettings):
     GENERATION_DEFAULT_MAX_TOKENS : Optional[int] = None
     GENERATION_DEFAULT_TEMPERATURE : Optional[float] = None
     
-     
+    ### VECTOR DB PROVIDERS ###  
+    VECTOR_DB_BACKEND_LITERAL : Optional[List[str]] = None
 
     VECTOR_DB_BACKEND : Optional[str] = None
     VECTOR_DB_PATH : Optional[str] = None
     VECTOR_DB_DISTANCE_METRIC : Optional[str] = None 
+    VECTOR_DB_PGVEC_INDEX_THRESHOLD : Optional[int] = None 
     # when set, the client talks to a Qdrant server instead of the embedded local storage
     # the embedded mode allows only one process to open the storage folder at a time
     VECTOR_DB_URL : Optional[str] = None
     VECTOR_DB_API_KEY : Optional[str] = None
-    VECTOR_DB_TIMEOUT : Optional[int] = None
+    VECTOR_DB_PGVEC_STORAGE_TYPE : Optional[str] = None
+    VECTOR_DB_TIMEOUT : Optional[int] = 1000
     
     # URL LOADER
     URL_REQUEST_TIMEOUT : int = 15

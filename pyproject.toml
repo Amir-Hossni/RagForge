@@ -1,19 +1,18 @@
 [project]
-name = "ragloom"
+name = "RagForge"
 version = "0.1.0"
 description = "A modular Retrieval-Augmented Generation (RAG) backend built with FastAPI"
 readme = "README.md"
 authors = [
-    { name = "Amir Hossni", email = "amiirhosnii548@gmail.com" }
+    { name = "Amir Hossni"}
 ]
 requires-python = ">=3.14"
 dependencies = [
     "aiofiles>=25.1.0",
-    "alembic>=1.20.1",
     "anthropic>=1.11.0",
-    "psycopg[binary]>=3.2.0",
     "cohere>=7.2.0",
     "fastapi>=0.141.1",
+    "fastapi-health>=0.4.0",
     "google-genai>=2.28.0",
     "httpx>=0.28.1",
     "langchain>=1.3.18",
@@ -21,20 +20,26 @@ dependencies = [
     "langchain-text-splitters>=1.1.2",
     "ollama>=0.6.3",
     "openai>=3.22.1",
+    "prometheus-client>=0.26.0",
     "pydantic>=2.13.4",
     "pydantic-settings>=2.15.0",
-    "pymongo>=4.18.1",
     "pymupdf>=1.28.2",
     "python-dotenv>=1.2.3",
     "python-multipart>=0.0.32",
     "qdrant-client>=1.19.1",
-    "sqlalchemy[asyncio]>=2.1.8",
+    "starlette-exporter>=0.24.0",
     "trafilatura>=2.0.0",
+    "alembic>=1.20.1",
+    "sqlalchemy[asyncio]>=2.1.8",
     "uvicorn>=0.52.4",
+    "psycopg[binary]>=3.3.9",
+    "pgvector>=0.5.1",
+    "tqdm>=4.70.1",
+    "tiktoken>=0.14.0",
 ]
 
 [project.scripts]
-ragloom = "rag_app:main"
+RagForge = "rag_app:main"
 
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]

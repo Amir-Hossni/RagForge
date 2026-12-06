@@ -2,16 +2,16 @@ from fastapi import  APIRouter , Depends, UploadFile , status , Request
 from fastapi.responses import JSONResponse
 from fastapi.concurrency import run_in_threadpool
 import aiofiles
-from bson import ObjectId
+
 import logging
 from pathlib import Path
 
 
 from ..helper import get_settings , Settings
-from ..controllers import DataController, ProcessController
+from ..controllers import DataController, ProcessController, NLPController
 from ..controllers.ProcessController import URLValidationError
 from .schemes.data import ProcessRequest, URLRequest
-from ..models import ResponseSignal, ProjectModel, ChunkModel, DataChunk , AssetModel , Asset ,AssetTypeEnum  
+from ..models import ResponseSignal, DataChunk, Asset, AssetTypeEnum, Project, ProjectModel, AssetModel, ChunkModel
 
 
 logger = logging.getLogger('uvicorn_error')
@@ -23,7 +23,7 @@ data_router = APIRouter(
 )
 
 
-@data_router.post("/upload/{project_id}")
+@data_router.post("/upload-data/{project_id}")
 async def upload_data(request: Request, project_id: int, file: UploadFile,
                       app_settings: Settings = Depends(get_settings)
                     ):
@@ -39,13 +39,6 @@ async def upload_data(request: Request, project_id: int, file: UploadFile,
                 content={"signal" : result_signal
                 }
             )
-    
-    # Validate project_id is a positive integer
-    if project_id <= 0:
-        return JSONResponse(
-            status_code= status.HTTP_400_BAD_REQUEST,
-            content={"signal": ResponseSignal.PROJECT_ID_INVALID.value}
-        )
     
     project_model = await ProjectModel.create_instance(db_client=request.app.db_client)
     
@@ -132,7 +125,8 @@ async def upload_url(request: Request, project_id: int, url_request: URLRequest)
     asset_resource = Asset(
         asset_project_id= project.project_id,
         asset_type= AssetTypeEnum.URL.value,
-        asset_name= url
+        asset_name= url,
+        asset_size= 0
     )
     
     asset_record = await asset_model.create_asset(asset=asset_resource)
@@ -161,14 +155,29 @@ async def process_endpoint(request: Request, project_id: int, process_request: P
     
     asset_model = await AssetModel.create_instance(db_client=request.app.db_client)
     
+    nlp_controller = NLPController(
+        vectordb_client=request.app.vectordb_client,
+        generation_client=request.app.generation_client,
+        embedding_client=request.app.embedding_client,
+        templateparser=request.app.templateparser
+    )
+    
     project_file_ids = {}
     if process_request.file_id:
         asset_record = await asset_model.get_asset_record(asset_project_id=project.project_id, asset_name=process_request.file_id)
         
         # /upload and /upload-url return the asset id, so accept it as well as the asset name
-        if asset_record is None and ObjectId.is_valid(process_request.file_id):
-            asset_record = await asset_model.get_asset_by_id(asset_project_id=project.project_id, asset_id=process_request.file_id)
-        
+        if asset_record is None:
+            try:
+                asset_id = int(process_request.file_id)
+            except ValueError:
+                asset_id = None
+
+            if asset_id is not None:
+                asset_record = await asset_model.get_asset_by_id(
+                    asset_project_id=project.project_id,
+                    asset_id=asset_id
+                )
         if asset_record is None:
              return JSONResponse(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -206,15 +215,18 @@ async def process_endpoint(request: Request, project_id: int, process_request: P
         )
     
     
-    
     process_controller = ProcessController(project_id=project_id)  
-    
     
     num_records = 0
     num_files = 0
     
     chunk_model = await ChunkModel.create_instance(db_client=request.app.db_client) 
+    
     if do_reset == 1:
+        # delete vectors collection
+        collection_name = nlp_controller.create_collection_name(project_id=project.project_id)
+        _ = await request.app.vectordb_client.delete_collection(collection_name=collection_name)
+        # delete chunks
         _  = await chunk_model.delete_chunks_by_project_id(project_id=project.project_id)  
     
     for asset_id, (file_id, asset_type) in project_file_ids.items():

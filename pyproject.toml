@@ -36,6 +36,12 @@ dependencies = [
     "pgvector>=0.5.1",
     "tqdm>=4.70.1",
     "tiktoken>=0.14.0",
+    "celery>=5.7.0",
+    "redis>=8.2.0",
+    "billiard>=4.3.2",
+    "vine>=5.1.0",
+    "kombu>=5.7.0",
+    "flower>=2.2.0",
 ]
 
 [project.scripts]

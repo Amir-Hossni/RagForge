@@ -233,7 +233,28 @@ class PGVectorProvider(VectorDBInterFace):
                 await session.execute(delete_sql)
 
         return True
-    
+
+    async def delete_by_chunk_ids(self, collection_name: str, chunk_ids: list[int]) -> bool:
+        if not chunk_ids:
+            return True
+
+        collection_name = self._normalize_collection_name(collection_name)
+        self._validate_collection_name(collection_name)
+
+        if not await self.is_collection_exists(collection_name):
+            return True
+
+        async with self.db_client() as session:
+            async with session.begin():
+                preparer = session.get_bind().dialect.identifier_preparer
+                safe_collection_name = preparer.quote(collection_name)
+                delete_sql = sql_text(
+                    f"DELETE FROM {safe_collection_name} "
+                    f"WHERE {PgVectorTableSchemeEnums.CHUNK_ID.value} = ANY(:chunk_ids)"
+                )
+                await session.execute(delete_sql, {"chunk_ids": list(chunk_ids)})
+
+        return True
 
     async def create_collection(self, collection_name: str, embedding_size: int, do_reset: bool = False):
         collection_name = self._normalize_collection_name(collection_name)

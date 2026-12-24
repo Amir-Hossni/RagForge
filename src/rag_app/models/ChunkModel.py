@@ -57,6 +57,12 @@ class ChunkModel(BaseDataModel):
         return result.rowcount
   
     
+    async def get_asset_chunk_ids(self, asset_id: int) -> list[int]:
+        async with self.db_client() as session:
+            stmt = select(DataChunk.chunk_id).where(DataChunk.chunk_asset_id == asset_id)
+            result = await session.execute(stmt)
+            return list(result.scalars().all())
+
     async def delete_chunks_by_asset_id(self, asset_id) -> int:
         async with self.db_client() as session:
             result =  await session.execute(delete(DataChunk).where(DataChunk.chunk_asset_id == asset_id))

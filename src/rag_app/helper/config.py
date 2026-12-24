@@ -94,6 +94,16 @@ class Settings(BaseSettings):
     # Templates Config
     PRIMARY_LANGUAGE : str = "en"
     DEFAULT_LANGUAGE : str = "en"
+    
+    
+    # celery task queue config 
+    CELERY_BROKER_URL: Optional[str] = None
+    CELERY_RESULT_BACKEND: Optional[str] = None
+    CELERY_TASK_SERIALIZER: Optional[str] = "json"
+    CELERY_TASK_TIME_LIMIT: int = 600
+    CELERY_TASK_ACKS_LATE: bool = False
+    CELERY_WORKER_CONCURRENCY: Optional[int] = 2
+    CELERY_FLOWER_PASSWORD: Optional[str] = None
 
     
     model_config = SettingsConfigDict(env_file=".env", env_ignore_empty=True)

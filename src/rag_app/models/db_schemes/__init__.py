@@ -1,1 +1,1 @@
-from .RagApp.schemes import Asset, Project, DataChunk , RetrievedDocument
+from .RagApp.schemes import Asset, Project, DataChunk , RetrievedDocument , CeleryTaskExecution

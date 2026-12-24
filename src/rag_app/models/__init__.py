@@ -5,7 +5,7 @@ from .enums import AssetTypeEnum
 from .enums import ContentTypeEnum
 
 
-from .db_schemes import Project, DataChunk , Asset, RetrievedDocument
+from .db_schemes import Project, DataChunk , Asset, RetrievedDocument , CeleryTaskExecution
 
 from .AssetModel import AssetModel
 from .BaseDataModel import BaseDataModel

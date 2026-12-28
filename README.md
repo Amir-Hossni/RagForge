@@ -28,8 +28,10 @@
 - [Environment Configuration](#environment-configuration)
 - [Database Setup and Migrations](#database-setup-and-migrations)
 - [Running the Application Locally](#running-the-application-locally)
+- [Background Processing](#background-processing)
 - [API Reference](#api-reference)
 - [Supported Sources & SSRF Security](#supported-sources--ssrf-security)
+- [Troubleshooting](#troubleshooting)
 - [License](#license)
 
 ---
@@ -130,21 +132,21 @@ On application startup, the FastAPI `lifespan` manager:
 5. Instantiates `app.vectordb_client` (`VECTOR_DB_BACKEND`) with `db_client=app.db_client` and runs `await app.vectordb_client.connect()`.
 6. Initializes `app.templateparser` (`PRIMARY_LANGUAGE`, `DEFAULT_LANGUAGE`).
 
-On shutdown, it awaits `app.vectordb_client.disconnect()` and then `app.db_engine.dispose()`.
+On shutdown, it disposes `app.db_engine` and then awaits `app.vectordb_client.disconnect()`.
 
 ---
 
 ## Application Workflow
 
 1. **Ingest Assets (`data` routes):**
-   - **File Upload (`POST /api/v1/data/upload/{project_id}`):** `DataController` validates MIME type (`FILE_ALLOWED_TYPES`), non-empty size, and max size (`FILE_MAX_SIZE` MB). The file is streamed via `aiofiles` to `src/rag_app/assets/files/{project_id}/{random_key}_{cleaned_filename}` and recorded in the `assets` table.
+   - **File Upload (`POST /api/v1/data/upload-data/{project_id}`):** `DataController` validates MIME type (`FILE_ALLOWED_TYPES`), non-empty size, and max size (`FILE_MAX_SIZE` MB). The file is streamed via `aiofiles` to `src/rag_app/assets/files/{project_id}/{random_key}_{cleaned_filename}` and recorded in the `assets` table.
    - **URL Registration (`POST /api/v1/data/upload-url/{project_id}`):** `ProcessController.validate_public_url` verifies `http`/`https` and public IP resolution, then registers the URL in `assets` (`asset_type="url"`, `asset_size=0`) if not already present for that project.
 2. **Parse & Chunk (`POST /api/v1/data/process/{project_id}`):**
    - Enqueues `tasks.file_processing.process_project_files` on the `file_processing` Celery queue and returns `task_id`.
-   - The worker checks idempotency via `IdempotencyManager`, optionally resets the project's vector collection and chunks (`do_reset=1`), loads files/URLs, splits text into token-aware chunks, replaces prior chunks for each re-processed asset, and bulk-inserts `DataChunk` records into `chunks`.
+   - The worker checks idempotency via `IdempotencyManager`, acquires a per-project PostgreSQL advisory lock (`project_advisory_lock`), optionally resets the project's vector collection and chunks (`do_reset=1`), loads files/URLs, splits text into token-aware chunks, replaces prior chunks for each re-processed asset, and bulk-inserts `DataChunk` records into `chunks`.
 3. **Embed & Index (`POST /api/v1/nlp/index/push/{project_id}`):**
    - Enqueues `tasks.data_indexing.index_data_content` on the `data_indexing` Celery queue and returns `202 Accepted` with `task_id`.
-   - The worker creates (or resets when `do_reset=1`) the project's vector collection named `collection_{project_id}` (prefixed with `pgvector_` internally when using `PGVECTOR`), pages through `chunks` in PostgreSQL, embeds texts with `DocumentTypeEnums.DOCUMENT`, and inserts vectors into Qdrant or pgvector.
+   - The worker acquires `project_advisory_lock`, creates (or resets when `do_reset=true`) the project's vector collection named `collection_{project_id}` (prefixed with `pgvector_` internally when using `PGVECTOR`), pages through `chunks` in PostgreSQL, embeds texts with `DocumentTypeEnums.DOCUMENT`, and inserts vectors into Qdrant or pgvector.
 4. **Combined Process & Push (`POST /api/v1/data/process-and-push/{project_id}`):**
    - Enqueues `tasks.process_workflow.process_and_push_workflow`, which chains `process_project_files` directly into `push_after_process_task`.
 5. **Semantic Search (`POST /api/v1/nlp/index/search/{project_id}`):**
@@ -453,6 +455,28 @@ For containerized infrastructure and deployment, refer to [`Docker/README.md`](D
 
 ---
 
+## Background Processing
+
+Celery (`src/rag_app/celery_app.py`) uses **RabbitMQ** as the message broker and **Redis** as the result backend (`result_expires=3600`, `UTC` timezone, `autoretry_for=(Exception,)` with `max_retries=3` and `countdown=60` on tasks).
+
+### Queues & Tasks
+
+| Task Name | Queue | Module | Purpose |
+|---|---|---|---|
+| `tasks.file_processing.process_project_files` | `file_processing` | `src/rag_app/tasks/file_processing.py` | Idempotent file/URL parsing and chunk persistence |
+| `tasks.process_workflow.process_and_push_workflow` | `file_processing` | `src/rag_app/tasks/process_workflow.py` | Chains `process_project_files` into `push_after_process_task` |
+| `tasks.process_workflow.push_after_process_task` | `data_indexing` | `src/rag_app/tasks/process_workflow.py` | Indexes chunks produced by `process_project_files` |
+| `tasks.data_indexing.index_data_content` | `data_indexing` | `src/rag_app/tasks/data_indexing.py` | Embeds project chunks and inserts into the vector DB |
+| `tasks.maintenance.clean_celery_executions_table` | `default` | `src/rag_app/tasks/maintenance.py` | Deletes completed `celery_task_executions` records older than 24h (`86400s`) |
+
+### Concurrency, Locking & Idempotency
+
+- **Per-Project Advisory Locks:** `project_advisory_lock(db_engine, project_id)` (`pg_advisory_lock(hashtextextended(...))`) serializes concurrent processing and indexing tasks targeting the same `project_id`.
+- **Idempotency Tracking:** `IdempotencyManager` (`src/rag_app/utils/idempotency_manager.py`) acquires a transaction-level advisory lock (`pg_advisory_xact_lock`) and records task executions in `celery_task_executions`, skipping already-succeeded or active tasks and allowing re-execution after failure or timeout (`CELERY_TASK_TIME_LIMIT + 60` seconds).
+- **Beat Schedule:** `cleanup-old-task-records` runs `tasks.maintenance.clean_celery_executions_table` every `10` seconds.
+
+---
+
 ## API Reference
 
 > Base URL: `http://localhost:8000/api/v1`
@@ -464,7 +488,7 @@ Returns `{"app_name": ..., "app_version": ...}`.
 
 ### Data Endpoints (`/api/v1/data`)
 
-#### `POST /api/v1/data/upload/{project_id}`
+#### `POST /api/v1/data/upload-data/{project_id}`
 Upload a local file (`multipart/form-data` field `file`) to a project.
 
 ```json
@@ -507,7 +531,7 @@ Enqueue a chained Celery workflow that processes project assets and immediately 
 ### NLP & Vector Index Endpoints (`/api/v1/nlp`)
 
 #### `POST /api/v1/nlp/index/push/{project_id}`
-Enqueue asynchronous embedding and vector indexing (`PushRequest`: `{"do_reset": 0}`). Returns `202 Accepted`:
+Enqueue asynchronous embedding and vector indexing (`PushRequest`: `{"do_reset": false}`). Returns `202 Accepted`:
 
 ```json
 {
@@ -518,6 +542,13 @@ Enqueue asynchronous embedding and vector indexing (`PushRequest`: `{"do_reset":
 
 #### `GET /api/v1/nlp/index/info/{project_id}`
 Retrieve collection metadata / record count for the project's vector collection.
+
+```json
+{
+  "signal": "vectordb_collection_retrived",
+  "collection_info": { ... }
+}
+```
 
 #### `POST /api/v1/nlp/index/search/{project_id}`
 Run semantic vector search (`SearchRequest`: `{"text": "...", "limit": 5}`).
@@ -543,7 +574,7 @@ Retrieve relevant chunks and generate a grounded RAG answer (`SearchRequest`: `{
 }
 ```
 
-A Postman collection is available at `src/rag_app/assets/mini-rag-app.postman_collection.json`.
+A Postman collection is available at [`src/rag_app/assets/mini-rag-app.postman_collection.json`](src/rag_app/assets/mini-rag-app.postman_collection.json).
 
 ---
 
@@ -558,6 +589,14 @@ A Postman collection is available at `src/rag_app/assets/mini-rag-app.postman_co
 | URL | Plain text / Markdown | `load_text_content` | Decoded using response charset |
 
 `ProcessController.validate_public_url` and `fetch_url` restrict URLs to `http`/`https`, resolve DNS and reject any non-global/private/loopback/link-local IP addresses, manually re-validate every redirect hop, and cap streamed downloads at `FILE_MAX_SIZE`.
+
+---
+
+## Troubleshooting
+
+- **Embedded Qdrant storage lock error (`Could not open the Qdrant storage folder`):** Local embedded Qdrant (`VECTOR_DB_URL` unset) holds an exclusive file lock and only allows one process at a time. When running both FastAPI and Celery workers simultaneously, run a Qdrant server and set `VECTOR_DB_URL` (e.g., `http://localhost:6333`) in `.env`.
+- **Flower fails at startup (`KeyError: 'CELERY_FLOWER_PASSWORD'`):** `src/rag_app/flowerconfig.py` reads `CELERY_FLOWER_PASSWORD` from `.env` in the current working directory. Ensure `CELERY_FLOWER_PASSWORD` is defined in `.env` before starting Flower.
+- **Unsupported LLM or Vector DB backend at startup:** FastAPI's `lifespan` and Celery's `get_setup_utils()` validate `GENERATION_BACKEND`, `EMBEDDING_BACKEND`, their API keys, and `VECTOR_DB_BACKEND` eagerly on startup. Verify all required provider variables in `.env` are non-empty.
 
 ---
 
